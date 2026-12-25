@@ -60,6 +60,13 @@ JSON 文件使用对象数组，JSONL 文件每行写一个对象。通用格式
 
 发音为可选功能。在语音设置中填入兼容 `/v1/audio/speech` 的 Edge TTS 服务地址，选择音色和语速。若服务要求 Bearer 密钥，可在设置中输入并保存到 Windows 凭据管理器。合成发音时，所选英文单词或例句会发送至配置的服务。
 
+#### TTS 服务选项
+
+- **`travisvn/openai-edge-tts`** 可用 Docker 部署，提供拾词所需的 OpenAI 兼容合成接口。容器与拾词运行在同一台电脑且映射到 `5050` 端口时，在「服务地址」填写 `http://localhost:5050/v1`。启用鉴权时，在「API 密钥」填入容器配置的 `API_KEY`。[Docker Hub 部署说明](https://hub.docker.com/r/travisvn/openai-edge-tts)
+- **`DIYgod/cloudflare-edge-tts`** 在 Cloudflare Workers 上运行，原生合成接口为 `POST /tts`。接入拾词时，需通过适配层提供 `POST /v1/audio/speech`，把请求中的 `input` 映射为 `text`，转发音色并返回 MP3。要使用「获取音色」，还需提供 `GET /v1/voices`，将上游音色的 `ShortName` 映射为 `id`。在拾词中填写适配服务的地址。[项目说明](https://github.com/DIYgod/cloudflare-edge-tts)
+
+填好配置后，勾选「启用 Edge TTS」，点击「测试连接」或「试听例句」，然后保存设置。
+
 ## 本地开发
 
 前端使用 Vue 3、TypeScript、Pinia 和 Vite，桌面端使用 Tauri 2、Rust 和 SQLite。
