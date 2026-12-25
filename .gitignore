@@ -5,6 +5,9 @@ src-tauri/gen/
 .audit/
 /release/
 /plugins/winc/*.zip
+# 本地第三方词本及其原始压缩包，公开构建使用独立示例。
+/ChuZhong_3.json
+/1521164652700_ChuZhong_3.zip
 .env
 .env.*
 !.env.example
