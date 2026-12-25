@@ -1,0 +1,64 @@
+{
+  "$schema": "https://winc.si/schema/plugin.schema.json",
+  "manifestVersion": 1,
+  "type": "declarative",
+  "id": "beidanci.launcher",
+  "name": "背单词",
+  "description": "从 Winc 状态栏显示或隐藏背单词窗口。",
+  "version": "1.0.0",
+  "winc": ">=0.3.1030",
+  "license": "MIT",
+  "platforms": ["windows"],
+  "permissions": [
+    {
+      "kind": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$path = $env:BEIDANCI_EXE_PATH; if ($path -notmatch '^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)' -or [IO.Path]::GetFileName($path) -ine 'beidanci.exe' -or -not [IO.File]::Exists($path)) { throw '请在背单词插件设置中选择已存在的 beidanci.exe 绝对路径。' }; $start = [Diagnostics.ProcessStartInfo]::new($path, '--toggle'); $start.WorkingDirectory = [IO.Path]::GetDirectoryName($path); $start.UseShellExecute = $true; [Diagnostics.Process]::Start($start).Dispose()"
+      ]
+    }
+  ],
+  "contributes": {
+    "settings": [
+      {
+        "key": "executable",
+        "title": "背单词程序",
+        "description": "选择已安装或已构建的 beidanci.exe。",
+        "type": "file",
+        "extensions": ["exe"],
+        "default": ""
+      }
+    ],
+    "commands": [
+      {
+        "id": "toggle",
+        "title": "背单词：显示或隐藏窗口",
+        "command": "powershell.exe",
+        "args": [
+          "-NoLogo",
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "$path = $env:BEIDANCI_EXE_PATH; if ($path -notmatch '^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)' -or [IO.Path]::GetFileName($path) -ine 'beidanci.exe' -or -not [IO.File]::Exists($path)) { throw '请在背单词插件设置中选择已存在的 beidanci.exe 绝对路径。' }; $start = [Diagnostics.ProcessStartInfo]::new($path, '--toggle'); $start.WorkingDirectory = [IO.Path]::GetDirectoryName($path); $start.UseShellExecute = $true; [Diagnostics.Process]::Start($start).Dispose()"
+        ],
+        "env": { "BEIDANCI_EXE_PATH": "${setting:executable}" },
+        "in": "background",
+        "shell": false,
+        "when": { "remote": false }
+      }
+    ],
+    "buttons": [
+      {
+        "command": "toggle",
+        "where": "statusBar",
+        "title": "背单词",
+        "icon": "icons/book.svg",
+        "when": { "remote": false }
+      }
+    ]
+  }
+}

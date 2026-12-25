@@ -4,14 +4,14 @@
 
 ## 下载
 
-Windows x64 安装包和独立运行版将在 [GitHub Releases](https://github.com/sleepman2/beidanci/releases) 提供。
+在 [GitHub Releases](https://github.com/sleepman2/beidanci/releases/latest) 下载 Windows x64 版本。
 
 - 安装版运行 `*-x64-setup.exe` 后，从开始菜单打开拾词。
 - 独立运行版直接打开 `beidanci.exe`。
 
 ## 使用
 
-1. 点击「新建任务」，选择 JSON 或 JSONL 词本文件。
+1. 从首页打开「英语示例词本」，用随应用提供的 20 个单词开始练习。也可以在新建任务时选择自己的 JSON 或 JSONL 词本文件。
 2. 选择每组 10、15 或 20 个词，按词本顺序学习或随机抽取，也可以启用拼写测试。
 3. 完成选择释义、看词想义和看义想词等练习。拾词用 FSRS 安排复习时间，首页显示当前任务的到期复习和最近一周的学习统计。
 4. 学习时可将单词加入熟词本。熟词在所有任务中共用，可以在熟词本里搜索或取消标记。
@@ -20,7 +20,7 @@ Windows x64 安装包和独立运行版将在 [GitHub Releases](https://github.c
 
 ### 词本格式
 
-JSON 文件使用对象数组，JSONL 文件每行写一个对象。`word` 和 `meaning` 为必填的非空字符串。可选字段包括 `phonetic`、`uk`、`sentences`、`phrases`、`mnemonic` 和 `definition`。例句和短语使用含 `en`、`zh` 字段的对象数组。
+JSON 文件使用对象数组，JSONL 文件每行写一个对象。通用格式要求 `word` 和 `meaning` 为非空字符串。可选字段包括 `phonetic`、`uk`、`sentences`、`phrases`、`mnemonic` 和 `definition`。例句和短语使用含 `en`、`zh` 字段的对象数组。应用也能导入采用 `headWord` 和 `content.word.content` 结构的有道词本。
 
 ```json
 [
@@ -61,3 +61,11 @@ npm run tauri build
 ```
 
 在 Windows x64 工具链下，NSIS 安装程序位于 `src-tauri/target/release/bundle/nsis/`，独立运行文件位于 `src-tauri/target/release/beidanci.exe`。
+
+## Winc 插件
+
+使用 Winc 的用户可以从状态栏显示或隐藏拾词窗口。插件源码和打包步骤见 [Winc 插件说明](plugins/winc/beidanci-launcher/README.md)。
+
+## 许可证
+
+应用源码和原创示例词本采用 [MIT 许可证](LICENSE)。第三方依赖适用各自的许可证。

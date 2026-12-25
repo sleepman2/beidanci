@@ -1,0 +1,246 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window'
+import {
+  BookOpen, Check, Expand, House, LibraryBig, Moon, PanelTopClose, Pencil, Pin, PinOff,
+  Plus, Search, Settings2, Star, Sun, Trash2, X,
+} from 'lucide-vue-next'
+import Dashboard from './Dashboard.vue'
+import TaskEditor from './tasks/TaskEditor.vue'
+import Study from './study/Study.vue'
+import Settings from './speech/Settings.vue'
+import { useLibrary } from './store'
+import type { Task, TaskForm, Word } from './model'
+
+/** 仅首页启动学习，进入题面时暂时隐藏其他导航。 */
+const navigation = [
+  { name: '今日学习', icon: House },
+  { name: '学习任务', icon: LibraryBig },
+  { name: '熟词本', icon: Star },
+  { name: '发音设置', icon: Settings2 },
+] as const
+/** 当前显示的主页面。 */
+const page = ref<typeof navigation[number]['name']>('今日学习')
+/** 两个模式共用相同的选择控件，窄窗口保留图标和可访问名称。 */
+const displayModes = [
+  { label: '日间', icon: Sun, dark: false },
+  { label: '夜间', icon: Moon, dark: true },
+] as const
+/** 全部页面和弹窗共享桌面应用的显示偏好。 */
+const darkMode = ref(false)
+/** 串行保存外观偏好，避免重复点击导致界面和落库顺序不同。 */
+const changingMode = ref(false)
+/** 共享学习数据。 */
+const library = useLibrary()
+/** 初次读取结束前避免闪现空任务引导。 */
+const ready = ref(false)
+/** 创建和编辑弹窗共用一个受控状态。 */
+const editor = shallowRef<{ task: Task | null, sample: boolean }>()
+/** 需要二次确认删除的目标，按任务主键区分同名词本。 */
+const removing = shallowRef<Task>()
+/** 熟词本按拼写和中文释义检索。 */
+const query = ref('')
+/** 使用活动词本补全熟词的大小写和释义。 */
+const knownWords = computed(() => {
+  const words = new Map(library.data?.words.map(word => [word.key, word]))
+  const term = query.value.trim().toLowerCase()
+  return library.overview.mastered.map(key => ({
+    key, word: words.get(key)?.word ?? key, meaning: words.get(key)?.meaning ?? '',
+  })).filter(item => item.key.includes(term) || item.meaning.toLowerCase().includes(term))
+})
+/** 紧凑窗口与置顶可独立切换。 */
+const compact = ref(false)
+/** 记录系统已经接受的置顶设置。 */
+const pinned = ref(false)
+/** 显示实际注册结果。 */
+const hotkey = ref(false)
+/** 还原浮窗前的实际窗口尺寸。 */
+let normalSize: LogicalSize
+/** 使用 Tauri 的当前窗口，浮窗和大窗口共用同一题面。 */
+const desktop = getCurrentWindow()
+
+/** 后台返回时刷新日期和复习到期数。 */
+function syncTime() {
+  library.now = Date.now()
+}
+
+/** 下一张卡片到期或跨天时才更新首页。 */
+watch(() => [library.now, library.counts.next], (_, __, onCleanup) => {
+  const midnight = new Date(library.now).setHours(24, 0, 0, 0)
+  const next = Math.min(midnight, library.counts.next)
+  const timer = window.setTimeout(syncTime, Math.max(1, next - Date.now()))
+  onCleanup(() => window.clearTimeout(timer))
+}, { immediate: true })
+
+/** 启动时传空值读取偏好，用户切换时只更新界面配色。 */
+async function applyMode(dark: boolean | null) {
+  if (changingMode.value || dark === darkMode.value) return
+  changingMode.value = true
+  try {
+    darkMode.value = await invoke<boolean>('dark_mode', { dark })
+    document.documentElement.dataset.theme = darkMode.value ? 'dark' : 'light'
+  } catch (reason) {
+    library.error = '读取或保存显示模式失败，' + String(reason)
+  } finally {
+    changingMode.value = false
+  }
+}
+
+/** 初始化本地任务，错误时保留重试入口。 */
+async function load() {
+  ready.value = await library.init()
+}
+
+onMounted(async () => {
+  window.addEventListener('focus', syncTime)
+  void load()
+  void invoke<boolean>('hotkey_enabled').then(enabled => { hotkey.value = enabled })
+  // 在首次显示前恢复主题，避免夜间启动时闪白。读取失败时仍显示日间界面和错误提示。
+  await applyMode(null)
+  await desktop.show()
+})
+onUnmounted(() => window.removeEventListener('focus', syncTime))
+
+/** 切换迷你面板时保存正常窗口的逻辑尺寸，兼容不同系统缩放。 */
+async function resize() {
+  try {
+    if (!compact.value) {
+      if (await desktop.isMaximized()) await desktop.unmaximize()
+      normalSize = (await desktop.innerSize()).toLogical(await desktop.scaleFactor())
+    }
+    await desktop.setSize(compact.value ? normalSize : new LogicalSize(420, 620))
+    compact.value = !compact.value
+    await desktop.center()
+  } catch (reason) {
+    library.error = '窗口尺寸切换失败，' + String(reason)
+  }
+}
+
+/** 系统操作成功后再变更按钮状态。 */
+async function pin() {
+  try {
+    await desktop.setAlwaysOnTop(!pinned.value)
+    pinned.value = !pinned.value
+  } catch (reason) {
+    library.error = '置顶失败，' + String(reason)
+  }
+}
+
+/** 新任务可以预选示例词本；编辑既有任务时沿用原词本。 */
+function edit(task: Task | null = null, sample = false) {
+  library.error = ''
+  editor.value = { task, sample }
+}
+
+/** 创建成功直接回到新任务首页，编辑则留在任务管理页。 */
+async function save(form: TaskForm, book: string, words: Word[]) {
+  const id = editor.value?.task?.id
+  if (await library.saveTask(id, form, book, words)) {
+    editor.value = undefined
+    if (!id) page.value = '今日学习'
+  }
+}
+
+/** 切换任务后显示其独立的学习和复习队列。 */
+async function selectTask(id: number) {
+  if (await library.select(id)) page.value = '今日学习'
+}
+
+/** 只删除确认框里指定的任务及其关联记录。 */
+async function confirmDelete() {
+  if (removing.value && await library.deleteTask(removing.value.id)) removing.value = undefined
+}
+</script>
+
+<template>
+  <div class="shell" :class="{ studying: library.session }">
+    <aside v-if="!library.session">
+      <div class="brand"><span><BookOpen :size="24" /></span>拾词</div>
+      <nav aria-label="主导航">
+        <button v-for="entry in navigation" :key="entry.name" :class="{ active: page === entry.name }"
+          :disabled="library.busy" @click="page = entry.name">
+          <component :is="entry.icon" :size="19" />{{ entry.name }}
+        </button>
+      </nav>
+      <div class="shortcut" v-if="hotkey"><small>显示或隐藏窗口</small><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>B</kbd></div>
+    </aside>
+    <main>
+      <header class="page-head">
+        <div v-if="!library.session" class="page-title">
+          <h1>{{ page }}</h1>
+          <small v-if="page === '今日学习'">{{ new Date(library.now).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }) }}</small>
+        </div>
+        <span v-else class="study-name">{{ library.data?.task.name }}</span>
+        <div class="row">
+          <div class="mode-picker" role="group" aria-label="显示模式">
+            <button v-for="option in displayModes" :key="option.label" type="button"
+              :title="option.label + '模式'" :aria-label="option.label + '模式'"
+              :aria-pressed="darkMode === option.dark" :disabled="changingMode"
+              @click="applyMode(option.dark)">
+              <component :is="option.icon" :size="16" aria-hidden="true" />
+              <span>{{ option.label }}</span>
+            </button>
+          </div>
+          <button class="icon-btn" :class="{ selected: pinned }" :title="pinned ? '取消置顶' : '窗口置顶'" @click="pin">
+            <component :is="pinned ? PinOff : Pin" :size="17"/>
+          </button>
+          <button class="icon-btn" :title="compact ? '恢复大窗口' : '迷你窗口'" @click="resize">
+            <component :is="compact ? Expand : PanelTopClose" :size="18"/>
+          </button>
+        </div>
+      </header>
+      <div v-if="library.error && !editor" class="notice row" role="alert">
+        {{ library.error }}
+        <button v-if="!ready" class="secondary" @click="load">重试</button>
+        <button v-else class="icon-btn" title="关闭提示" @click="library.error = ''"><X :size="16"/></button>
+      </div>
+      <Study v-if="library.session && library.data" :session="library.session" :data="library.data"
+        :compact="compact" :busy="library.busy" :can-undo="!!library.beforeMark"
+        :has-next="(library.session.mode === 'learn' ? library.counts.remaining : library.counts.due) > 0"
+        @answer="library.grade" @update="library.update" @mark="library.mark" @undo="library.undo"
+        @exit="library.leave" @next="library.begin(library.session.mode)" />
+      <div v-else-if="ready" :key="page" class="scroll">
+        <div class="content">
+          <Dashboard v-if="page === '今日学习'" @create="edit(null, $event)"/>
+          <template v-else-if="page === '学习任务'">
+            <div class="row section-head">
+              <span>共 {{ library.overview.tasks.length }} 个任务</span>
+              <button class="primary" @click="edit()"><Plus :size="17"/>创建任务</button>
+            </div>
+            <div v-if="!library.overview.tasks.length" class="empty">创建任务后，就能在这里管理词本和学习偏好。</div>
+            <article v-for="task in library.overview.tasks" :key="task.id" class="card task-row row">
+              <button class="task-info" :disabled="library.busy" @click="selectTask(task.id)">
+                <b>{{ task.name }}<small v-if="task.id === library.data?.task.id" class="current"><Check :size="13"/>当前</small></b>
+                <small>{{ task.book }} · 每组 {{ task.batch }} 词 · {{ task.random ? '随机' : '顺序' }}{{ task.spelling ? ' · 拼写' : '' }}</small>
+              </button>
+              <button class="icon-btn" title="编辑任务" :disabled="library.busy" @click="edit(task)"><Pencil :size="17"/></button>
+              <button class="icon-btn" title="删除任务" :disabled="library.busy" @click="removing = task"><Trash2 :size="17"/></button>
+              <div v-if="removing?.id === task.id" class="delete-box">
+                <p>删除「{{ task.name }}」及其学习进度、复习计划和答题记录？</p>
+                <button class="secondary" :disabled="library.busy" @click="removing = undefined">取消</button>
+                <button class="primary danger" :disabled="library.busy" @click="confirmDelete">确认删除</button>
+              </div>
+            </article>
+          </template>
+          <template v-else-if="page === '熟词本'">
+            <div class="row section-head">
+              <span>全局熟词 {{ library.mastered.size }}</span>
+              <label class="search"><Search :size="16"/><input v-model="query" type="search" placeholder="搜索熟词" /></label>
+            </div>
+            <div v-if="!knownWords.length" class="empty">{{ query ? '没有匹配的熟词' : '学习时点击星标，所有任务都会跳过这个词。' }}</div>
+            <section v-else class="card known-list">
+              <div v-for="item in knownWords" :key="item.key" class="row">
+                <div><b lang="en">{{ item.word }}</b><small>{{ item.meaning }}</small></div>
+                <button class="secondary" :disabled="library.busy" @click="library.unmark(item.key)">取消标熟</button>
+              </div>
+            </section>
+          </template>
+          <section v-else class="card preferences"><Settings/></section>
+        </div>
+      </div>
+    </main>
+    <TaskEditor v-if="editor" :task="editor.task" :sample="editor.sample" :busy="library.busy" :error="library.error"
+      @save="save" @close="editor = undefined; library.error = ''" />
+  </div>
+</template>

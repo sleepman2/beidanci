@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <!-- 书脊分隔两页，方便在小尺寸状态栏中识别。 -->
+  <path d="M12 6.5C9.5 4.5 6.2 4 3 5v13c3.2-1 6.5-.5 9 1.5 2.5-2 5.8-2.5 9-1.5V5c-3.2-1-6.5-.5-9 1.5Z"/>
+  <path d="M12 6.5v13"/>
+</svg>

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "拾词",
+  "version": "0.1.1",
+  "identifier": "app.beidanci.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      { "title": "拾词", "width": 1130, "height": 775, "minWidth": 390, "minHeight": 390, "center": true, "visible": false }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "licenseFile": "../LICENSE",
+    "resources": { "../LICENSE": "LICENSE.txt" },
+    "windows": { "nsis": { "languages": ["SimpChinese", "English"] } }
+  }
+}
