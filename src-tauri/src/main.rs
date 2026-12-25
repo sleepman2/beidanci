@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, WindowEvent,
+    AppHandle, Emitter, Manager, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
@@ -27,10 +27,12 @@ fn hotkey_enabled(state: tauri::State<'_, Hotkey>) -> bool {
 fn activate(app: &AppHandle, toggle: bool) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("main") {
         if toggle && window.is_visible()? && !window.is_minimized()? {
-            return window.hide();
+            window.hide()?;
+            return window.emit("study-visible", false);
         }
         window.show()?;
         window.unminimize()?;
+        window.emit("study-visible", true)?;
         window.set_focus()?;
     }
     Ok(())
@@ -81,6 +83,8 @@ fn main() {
             std::fs::create_dir_all(&dir)?;
             let conn = rusqlite::Connection::open(dir.join("vocabulary.db"))?;
             storage::init(&conn)?;
+            // 旧版仅限制条数，首次升级时也要收紧音频预算。缓存表尚未创建时可直接继续。
+            let _ = speech::trim_cache(&conn);
             app.manage(Database(Mutex::new(conn)));
             create_tray(app)?;
             let registered = app
@@ -98,6 +102,7 @@ fn main() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.hide().is_ok() {
                     api.prevent_close();
+                    let _ = window.emit("study-visible", false);
                 }
             }
         })

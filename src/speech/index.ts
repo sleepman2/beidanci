@@ -1,31 +1,25 @@
-import { invoke } from '@tauri-apps/api/core'
+import { ref } from 'vue'
+import { cancelDemand, generate, preferences, updatePreferences, type Preferences, type Utterance } from './generation'
 
-/** 区分学习页的单词和例句发音。 */
-type Kind = 'word' | 'sentence'
+export { preload, setStudyVisible, type Preferences, type Utterance } from './generation'
 
-/** 预取的单词数量上限，同时限制旧页面尚未结束的请求。 */
-const PRELOAD_LIMIT = 3
+/** 按钮和设置共用学习页的两类发音。 */
+type Kind = Utterance['kind']
 
-/** 记住预取时的设置版本，避免保存后复用旧音频。 */
-interface Preload {
-  /** 请求开始时的设置版本。 */
-  revision: number
-  /** 请求完成后由播放复用的 MP3。 */
-  result: Promise<ArrayBuffer>
-}
-
-/** 正在运行的预取按文本去重。 */
-const preloads = new Map<string, Preload>()
-
-/** 每次保存后递增，淘汰旧配置的预取结果。 */
-let revision = 0
-
-/** 为每次播放和停止操作分配递增编号。 */
-let operationId = 0
-
-/** 最近一次开始播放、请求手动播放或停止的编号。 */
+/** 避免命中缓存时按钮图标一闪而过。 */
+const WAIT_DELAY_MS = 60
+/** 只展示当前手动点播的等待状态。 */
+export const waitingKind = ref<Kind | null>(null)
+/** 正在等待或播放的内容，翻页时只撤销例句。 */
+let playing: Kind | undefined
+/** 记录播放来源，关闭自动播放时保留手动点播。 */
+let autoplay = false
+/** 标记播放意图，旧任务完成后不能唤醒已停止的播放器。 */
 let playbackId = 0
-
+/** 为等待合成的按钮延迟显示图标。 */
+let spinner: ReturnType<typeof setTimeout> | undefined
+/** 同一按钮连点时共享等待、限流重试和最终的一次播放。 */
+let pendingManual: { text: string, result: Promise<boolean> } | undefined
 /** 释放当前播放器，并结束等待它的调用。 */
 let finishPlayback: (() => void) | undefined
 
@@ -37,21 +31,33 @@ export function speechError(error: unknown): Error {
     : '语音操作失败，请检查语音设置后重试。')
 }
 
-/** 中止当前播放，忽略仍在合成的旧结果。 */
-export function stopSpeech(): void {
-  playbackId = ++operationId
+/** 清理当前等待状态，音频一到就恢复喇叭。 */
+function clearWaiting(): void {
+  clearTimeout(spinner)
+  pendingManual = undefined
+  waitingKind.value = null
+}
+
+/** 停止出声并撤回点播，后台准备仍按学习窗口继续。 */
+export function stopSpeech(kind?: Kind): void {
+  if (kind && playing !== kind) return
+  playbackId++
+  playing = undefined
+  cancelDemand()
+  clearWaiting()
   finishPlayback?.()
 }
 
-/** 保存成功后废弃在上一版偏好下开始的预取和播放。 */
-export function speechSettingsChanged(): void {
-  revision += 1
-  stopSpeech()
+/** 保存成功后按实际音频参数更新需求，仅撤销受影响的播放。 */
+export function speechSettingsChanged(next: Preferences, keyChanged: boolean): void {
+  const changed = updatePreferences(next, keyChanged, playing)
+  if (!playing) return
+  if (changed || (autoplay && !enabled(next, playing))) stopSpeech()
 }
 
-/** 取回 Windows 端返回的二进制 MP3，空响应代表静默跳过自动发音。 */
-async function synthesize(text: string, kind: Kind, automatic: boolean): Promise<ArrayBuffer> {
-  return invoke<ArrayBuffer>('synthesize', { text, kind, automatic })
+/** 自动播放开关只决定是否出声。 */
+function enabled(settings: Preferences, kind: Kind): boolean {
+  return kind === 'word' ? settings.autoWord : settings.autoSentence
 }
 
 /** 播放 MP3 后释放 Blob 地址，停止播放时也完成等待。 */
@@ -84,58 +90,60 @@ function playAudio(bytes: ArrayBuffer): Promise<void> {
   })
 }
 
-/** 播放尚未被替换的合成结果，静默跳过的自动请求保留当前发音。 */
-async function playLatest(request: () => Promise<ArrayBuffer>, automatic = false): Promise<void> {
-  const id = ++operationId
+/** 等待中连点不重置图标和重试次数，已经出声后再点则从头播放。 */
+export function speak(text: string, kind: Kind, automatic = false): Promise<boolean> {
+  const input = text.trim()
+  if (!automatic && playing === kind && pendingManual?.text === input) return pendingManual.result
+  const result = playRequest(input, kind, automatic)
+  if (!automatic) pendingManual = { text: input, result }
+  return result
+}
+
+/** 手动点播立即接管播放器，禁用的自动播放不打断已有声音。 */
+async function playRequest(text: string, kind: Kind, automatic: boolean): Promise<boolean> {
+  if (automatic) {
+    const before = playbackId
+    const settings = await preferences()
+    if (before !== playbackId) return false
+    if (!enabled(settings, kind)) return true
+  }
+  stopSpeech()
+  const id = playbackId
+  playing = kind
+  autoplay = automatic
   if (!automatic) {
-    playbackId = id
-    finishPlayback?.()
+    spinner = setTimeout(() => { waitingKind.value = kind }, WAIT_DELAY_MS)
   }
   try {
-    const bytes = await request()
-    if (id < playbackId) return
-    if (bytes.byteLength === 0) {
-      if (automatic) return
-      throw new Error('语音服务未返回可播放的音频。')
-    }
-    playbackId = id
-    finishPlayback?.()
+    if (!automatic) await preferences()
+    if (id !== playbackId) return false
+    const bytes = await generate({ text, kind })
+    if (id !== playbackId || !bytes) return false
+    clearWaiting()
+    if (!bytes.byteLength) throw new Error('语音服务未返回可播放的音频。')
     await playAudio(bytes)
+    return id === playbackId
   } catch (error) {
-    if (id < playbackId) return
+    if (id !== playbackId) return false
     throw speechError(error)
+  } finally {
+    if (id === playbackId) {
+      clearWaiting()
+      playing = undefined
+    }
   }
 }
 
-/** 发音并等待播放结束或被新操作替换，手动失败时向调用者抛出中文错误。 */
-export async function speak(text: string, kind: Kind, automatic = false): Promise<void> {
-  const input = text.trim()
-  await playLatest(async () => {
-    const preload = kind === 'word' ? preloads.get(input) : undefined
-    if (preload?.revision === revision) {
-      const bytes = await preload.result.catch(() => undefined)
-      if (bytes && (automatic || bytes.byteLength > 0)) return bytes
-    }
-    return synthesize(input, kind, automatic)
-  }, automatic)
-}
-
-/** 播放设置页当前表单的试听音频。 */
-export function previewSpeech(request: () => Promise<ArrayBuffer>): Promise<void> {
-  return playLatest(request)
-}
-
-/** 预取最多三个不同的单词，只填充缓存且不播放。 */
-export function preload(words: string[]): void {
-  for (const word of words) {
-    if (preloads.size >= PRELOAD_LIMIT) break
-    const text = word.trim()
-    if (!text || preloads.has(text)) continue
-
-    const result = synthesize(text, 'word', true)
-    preloads.set(text, { revision, result })
-    /** 预取是尽力而为，结束后释放名额，实际播放请求仍报告错误。 */
-    const done = () => preloads.delete(text)
-    void result.then(done, done)
+/** 表单试听使用尚未保存的参数，独立于学习页的缓存和生成队列。 */
+export async function previewSpeech(request: () => Promise<ArrayBuffer>): Promise<void> {
+  stopSpeech()
+  const id = playbackId
+  try {
+    const bytes = await request()
+    if (id !== playbackId) return
+    if (!bytes.byteLength) throw new Error('语音服务未返回可播放的音频。')
+    await playAudio(bytes)
+  } catch (error) {
+    if (id === playbackId) throw speechError(error)
   }
 }

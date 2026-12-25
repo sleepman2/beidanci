@@ -10,6 +10,7 @@ import Dashboard from './Dashboard.vue'
 import TaskEditor from './tasks/TaskEditor.vue'
 import Study from './study/Study.vue'
 import Settings from './speech/Settings.vue'
+import { setStudyVisible } from './speech'
 import ThemeSettings from './themes/Settings.vue'
 import { cssVariables, useAppearance } from './themes'
 import { useLibrary } from './store'
@@ -69,6 +70,8 @@ const hotkey = ref(false)
 let normalSize: LogicalSize
 /** 使用 Tauri 的当前窗口，浮窗和大窗口共用同一题面。 */
 const desktop = getCurrentWindow()
+/** 托盘隐藏不一定触发网页可见性事件，直接监听桌面窗口的切换。 */
+const visibilityListener = desktop.listen<boolean>('study-visible', event => setStudyVisible(event.payload))
 
 /** 后台返回时刷新日期和复习到期数。 */
 function syncTime() {
@@ -99,6 +102,7 @@ onMounted(async () => {
   await desktop.show()
 })
 onUnmounted(() => {
+  void visibilityListener.then(unlisten => unlisten())
   window.removeEventListener('focus', syncTime)
   stopWatchingTheme?.()
 })

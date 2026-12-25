@@ -2,10 +2,13 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowLeft, ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight,
-  Eye, Lightbulb, RotateCcw, Star, Volume2, X,
+  Eye, Lightbulb, LoaderCircle, RotateCcw, Star, Volume2, X,
 } from 'lucide-vue-next'
 import type { Grade, Session, Stage, TaskData } from '../model'
-import { preload, speak, speechError, stopSpeech } from '../speech'
+import { preload, speak, speechError, stopSpeech, waitingKind, type Utterance } from '../speech'
+
+/** 当前题加后四题，按队列位置限制预取范围。 */
+const PRELOAD_POSITIONS = 5
 
 const props = defineProps<{
   /** 提供当前任务的单词及详情。 */
@@ -104,6 +107,8 @@ const showTranslation = ref(true)
 const sentence = computed(() => word.value?.sentences[sentenceIndex.value])
 /** 手动播放失败时就地显示具体原因，切题或重新播放时清空。 */
 const audioError = ref('')
+/** 例句翻页或揭晓时，自动朗读需等待当前单词播完。 */
+let wordPlayback: Promise<boolean> | null = null
 /** 完成和标熟都会从后续练习中移除单词，合计为已处理数。 */
 const processed = computed(() => props.session.finished + props.session.marked)
 /** 进度按单词结算，仍在回练中的单词保持未完成。 */
@@ -131,7 +136,9 @@ function checkSpelling(skip = false) {
 
 /** 提交已揭晓题目的评分。 */
 function submitGrade(grade: Grade) {
-  if (!props.busy && props.session.revealed) emit('answer', grade)
+  if (props.busy || !props.session.revealed) return
+  stopSpeech()
+  emit('answer', grade)
 }
 
 /** 选择题及拼写题按对错继续。 */
@@ -147,29 +154,41 @@ function showHint() {
   emit('update', { ...props.session, hint: true })
 }
 
-/** 按可用的分页按钮切换当前例句。 */
+/** 按可用的分页按钮切换当前例句，只停止旧例句，不影响正在播放的单词。 */
 function moveSentence(offset: number) {
+  stopSpeech('sentence')
+  audioError.value = ''
   sentenceIndex.value += offset
 }
 
-/** 只为已开放的英文内容发音，当前题变化后忽略旧播放的失败。 */
-async function play(kind: 'word' | 'sentence', automatic = false) {
-  if (!showsEnglish.value) return
-  if (kind === 'sentence' && !props.session.revealed && !props.session.hint) return
-  /** 播放请求对应的当前题。 */
-  const id = questionId.value
-  /** 本次请求只发送所选单词或例句的英文。 */
+/** 只为已展示的英文发音，取消时返回 false 以终止自动连播。 */
+async function play(kind: Utterance['kind'], automatic = false): Promise<boolean> {
+  if (!showsEnglish.value) return false
+  if (kind === 'sentence' && !props.session.revealed && !props.session.hint) return false
   const text = kind === 'word' ? word.value?.word : sentence.value?.en
-  if (!text) return
+  if (!text?.trim()) return false
   audioError.value = ''
+  const task = speak(text, kind, automatic)
+  if (kind === 'word') wordPlayback = task
   try {
-    await speak(text, kind, automatic)
+    return await task
   } catch (reason) {
-    if (!automatic && id === questionId.value) audioError.value = speechError(reason).message
+    if (!automatic) audioError.value = speechError(reason).message
+    return false
+  } finally {
+    if (wordPlayback === task) wordPlayback = null
   }
 }
 
-/** 离开时停止语音，并让父组件保存尚未提交的拼写。 */
+/** 标熟和撤销均需先停止旧题发音，避免保存期间仍播出旧结果。 */
+function changeQuestion(action: 'mark' | 'undo') {
+  stopSpeech()
+  audioError.value = ''
+  if (action === 'mark') emit('mark')
+  else emit('undo')
+}
+
+/** 离开时取消发音意图、停止语音，并让父组件保存尚未提交的拼写。 */
 function exit() {
   if (props.busy) return
   stopSpeech()
@@ -235,7 +254,7 @@ function handleKey(event: KeyboardEvent) {
 
   if (key === 'm') {
     event.preventDefault()
-    emit('mark')
+    changeQuestion('mark')
   } else if (key === 'p' && showsEnglish.value) {
     event.preventDefault()
     void play('word')
@@ -246,7 +265,9 @@ function handleKey(event: KeyboardEvent) {
   }
 }
 
+/** 同一个词进入新题型或回练时，同步取消播放并重置局部展示状态。 */
 watch(questionId, () => {
+  stopSpeech()
   spelling.value = props.session.draft
   sentenceIndex.value = 0
   showTranslation.value = true
@@ -259,29 +280,39 @@ watch(questionId, () => {
 }, { flush: 'post' })
 
 /** 提示、答案和例句翻页共用同一处自动发音逻辑。 */
-const visibleSentence = computed(() =>
-  props.session.revealed || props.session.hint ? sentence.value?.en : undefined,
-)
+const visibleSentence = computed(() => {
+  if (!props.session.revealed && !props.session.hint) return undefined
+  const text = sentence.value?.en.trim()
+  return text || undefined
+})
 
 watch([questionId, showsEnglish, visibleSentence], async ([id, visible, example], previous, onCleanup) => {
-  // 切题、翻页或离开后，旧请求结束时不能接着播放例句。
+  // 单词播放中翻页时，仅最新的例句可以接着播。
   let stale = false
   onCleanup(() => { stale = true })
-  if (id !== previous[0] || visible !== previous[1]) {
+  if (!visible) {
     stopSpeech()
-    if (visible) await play('word', true)
+    return
+  }
+  if (id !== previous[0] || visible !== previous[1]) {
+    if (!await play('word', true)) return
+  } else {
+    stopSpeech('sentence')
+    if (wordPlayback && !await wordPlayback.catch(() => false)) return
   }
   if (!stale && example) await play('sentence', true)
 }, { immediate: true })
 
-watch(questionId, () => {
-  /** 预加载即将出现的单词，去重以避免重复请求。 */
-  const upcoming = props.session.queue.slice(1, 4).flatMap(({ key }) => {
-    /** 预加载调用需要词面，而不是查找用的键。 */
-    const text = wordsByKey.value.get(key)?.word
-    return text ? [text] : []
-  })
-  if (upcoming.length) preload([...new Set(upcoming)])
+/** 只准备各题的单词和首条有效英文例句，其他例句在实际朗读时请求。 */
+watch(() => props.session.queue.slice(0, PRELOAD_POSITIONS).map(item => wordsByKey.value.get(item.key)), entries => {
+  const items: Utterance[] = []
+  for (const entry of entries) {
+    if (!entry) continue
+    items.push({ text: entry.word, kind: 'word' })
+    const first = entry.sentences.find(sentence => sentence.en.trim())
+    if (first) items.push({ text: first.en, kind: 'sentence' })
+  }
+  preload(items)
 }, { immediate: true })
 
 onMounted(() => {
@@ -291,7 +322,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKey)
+  // 卸载时取消所有播放意图并清空预加载需求，旧请求完成后不会再触发界面或续播。
   stopSpeech()
+  preload([])
 })
 </script>
 
@@ -318,11 +351,11 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="tools">
-        <button v-if="word" class="tool" type="button" title="标为熟词（M）" aria-label="标为熟词" :disabled="busy" @click="emit('mark')">
+        <button v-if="word" class="tool" type="button" title="标为熟词（M）" aria-label="标为熟词" :disabled="busy" @click="changeQuestion('mark')">
           <Star aria-hidden="true" />
           <span>标熟</span>
         </button>
-        <button class="tool icon" type="button" title="撤销上次操作" aria-label="撤销上次操作" :disabled="busy || !canUndo" @click="emit('undo')">
+        <button class="tool icon" type="button" title="撤销上次操作" aria-label="撤销上次操作" :disabled="busy || !canUndo" @click="changeQuestion('undo')">
           <RotateCcw aria-hidden="true" />
         </button>
       </div>
@@ -334,7 +367,8 @@ onBeforeUnmount(() => {
         <div v-if="showsEnglish" class="word-row">
           <h1 lang="en">{{ word.word }}</h1>
           <button class="tool icon word-audio" type="button" title="播放单词（P）" aria-label="播放单词" @click="play('word')">
-            <Volume2 aria-hidden="true" />
+            <LoaderCircle v-if="waitingKind === 'word'" class="spin" aria-hidden="true" />
+            <Volume2 v-else aria-hidden="true" />
           </button>
         </div>
         <p v-if="showsEnglish && (word.phonetic || word.uk)" class="phonetic">
@@ -424,7 +458,8 @@ onBeforeUnmount(() => {
           <div v-if="canHint && session.hint && sentence?.en" class="hint">
             <p lang="en">{{ sentence.en }}</p>
             <button class="tool icon" type="button" title="播放例句（E）" aria-label="播放例句" @click="play('sentence')">
-              <Volume2 aria-hidden="true" />
+              <LoaderCircle v-if="waitingKind === 'sentence'" class="spin" aria-hidden="true" />
+              <Volume2 v-else aria-hidden="true" />
             </button>
           </div>
           <div class="actions">
@@ -462,7 +497,8 @@ onBeforeUnmount(() => {
           <div class="sentence">
             <p v-if="sentence.en" lang="en">{{ sentence.en }}</p>
             <button v-if="sentence.en" class="tool icon" type="button" title="播放例句（E）" aria-label="播放例句" @click="play('sentence')">
-              <Volume2 aria-hidden="true" />
+              <LoaderCircle v-if="waitingKind === 'sentence'" class="spin" aria-hidden="true" />
+              <Volume2 v-else aria-hidden="true" />
             </button>
           </div>
           <div v-if="sentence.zh" class="translation">
@@ -587,6 +623,11 @@ onBeforeUnmount(() => {
 }
 
 .tool svg, .primary svg, .option svg { width: 17px; height: 17px; flex: none; }
+/* 等待语音返回期间旋转加载图标。 */
+.spin { animation: study-spin 1s linear infinite; }
+@keyframes study-spin {
+  to { transform: rotate(360deg); }
+}
 .tool.icon { width: 36px; padding: 0; }
 .tool:not(:disabled):hover, .grade:not(.primary, :disabled):hover, .option:not(:disabled):hover {
   background: var(--soft, #e7f2e9);

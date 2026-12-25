@@ -3,6 +3,27 @@ use super::*;
 /// 测试只用可识别的假 MP3 标头。
 const FAKE_MP3: &[u8] = b"ID3\x04\0\0\0\0\0\0";
 
+/// 生成以合法 MP3 标头开头、指定长度的测试音频。
+fn mp3_with_len(length: usize) -> Vec<u8> {
+    assert!(length >= FAKE_MP3.len());
+    let mut audio = vec![0u8; length];
+    audio[..FAKE_MP3.len()].copy_from_slice(FAKE_MP3);
+    audio
+}
+
+/// 创建已保存本地模拟服务地址的内存数据库，测试不访问凭据管理器。
+fn configured_database(base_url: &str) -> Database {
+    let mut connection = Connection::open_in_memory().unwrap();
+    let draft: Draft = serde_json::from_value(serde_json::json!({
+        "baseUrl": base_url, "voice": "en-US-AvaNeural",
+        "wordSpeed": 0.9, "sentenceSpeed": 1.0, "autoWord": false, "autoSentence": false,
+        "key": null, "clearKey": false
+    }))
+    .unwrap();
+    settings::save(&mut connection, draft).unwrap();
+    Database(std::sync::Mutex::new(connection))
+}
+
 /// 兼容短地址和完整地址，保留反向代理的路径前缀，并拒绝携带凭据的 URL。
 #[test]
 fn accepts_supported_service_addresses() {
@@ -163,6 +184,274 @@ fn keeps_recent_mp3_without_crossing_settings() {
         read_cache(&connection, &(CACHE_ENTRIES - 1).to_string()).as_deref(),
         Some(FAKE_MP3)
     );
+    let count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM speech_cache", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, i64::from(CACHE_ENTRIES));
+}
+
+/// 缓存键格式保持稳定，升级保留策略后仍能复用历史缓存。
+#[test]
+fn preserves_existing_cache_identity() {
+    let endpoint = normalize_endpoint("http://example.test").unwrap().unwrap();
+    assert_eq!(
+        cache_key(&endpoint, None, "en-US-AvaNeural", 0.9, "test"),
+        "c686ee07f12c056694e7082a6a93b2057a18ad09b6d64e907b403f2b0a89a78b"
+    );
+}
+
+/// 重写已有缓存键会刷新为最新写入，条目上限只淘汰更旧的记录。
+#[test]
+fn refreshing_existing_cache_key_marks_it_as_newest() {
+    let connection = Connection::open_in_memory().unwrap();
+    write_cache(&connection, "kept", FAKE_MP3);
+    write_cache(&connection, "older", FAKE_MP3);
+    write_cache(&connection, "kept", FAKE_MP3);
+    for index in 0..(CACHE_ENTRIES - 1) {
+        write_cache(&connection, &format!("new-{index}"), FAKE_MP3);
+    }
+    assert!(read_cache(&connection, "older").is_none());
+    assert_eq!(read_cache(&connection, "kept").as_deref(), Some(FAKE_MP3));
+}
+
+/// MP3 总字节超过 2 MiB 时按最近写入顺序淘汰，并保留恰好达到上限的记录。
+#[test]
+fn caps_cache_bytes_while_keeping_newest_writes() {
+    let connection = Connection::open_in_memory().unwrap();
+    let chunk = 800 * 1024;
+    let first = mp3_with_len(chunk);
+    let second = mp3_with_len(chunk);
+    let third = mp3_with_len(chunk);
+    write_cache(&connection, "first", &first);
+    write_cache(&connection, "second", &second);
+    write_cache(&connection, "third", &third);
+    assert!(read_cache(&connection, "first").is_none());
+    assert!(read_cache(&connection, "second").is_some());
+    assert!(read_cache(&connection, "third").is_some());
+
+    let fourth = mp3_with_len(CACHE_BYTES as usize - chunk);
+    write_cache(&connection, "fourth", &fourth);
+    assert!(read_cache(&connection, "second").is_none());
+    assert!(read_cache(&connection, "third").is_some());
+    assert!(read_cache(&connection, "fourth").is_some());
+    let total: i64 = connection
+        .query_row(
+            "SELECT COALESCE(SUM(length(mp3)), 0) FROM speech_cache",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(total, CACHE_BYTES);
+
+    let oversized = mp3_with_len(CACHE_BYTES as usize + 1);
+    write_cache(&connection, "oversized", &oversized);
+    assert!(read_cache(&connection, "oversized").is_none());
+    assert!(read_cache(&connection, "fourth").is_some());
+    let total: i64 = connection
+        .query_row("SELECT SUM(length(mp3)) FROM speech_cache", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(total, CACHE_BYTES);
+}
+
+/// 写入或淘汰失败时整个事务回滚，不留下部分写入或误删旧缓存。
+#[test]
+fn rolls_back_cache_write_when_retention_fails() {
+    let connection = Connection::open_in_memory().unwrap();
+    let existing = mp3_with_len(CACHE_BYTES as usize);
+    write_cache(&connection, "existing", &existing);
+    connection
+        .execute_batch(
+            "CREATE TRIGGER block_cache_delete BEFORE DELETE ON speech_cache
+             BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+        )
+        .unwrap();
+    write_cache(&connection, "new", FAKE_MP3);
+    assert!(read_cache(&connection, "new").is_none());
+    assert!(read_cache(&connection, "existing").is_some());
+    let count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM speech_cache", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+/// 升级时已有的缓存即使没有新写入，也只保留预算范围内最近的音频。
+#[test]
+fn trims_legacy_cache_on_startup() {
+    let connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch(CACHE_SCHEMA).unwrap();
+    for key in ["old", "new"] {
+        connection
+            .execute(
+                "INSERT INTO speech_cache (cache_key, mp3) VALUES (?1, ?2)",
+                params![key, mp3_with_len(1100 * 1024)],
+            )
+            .unwrap();
+    }
+    trim_cache(&connection).unwrap();
+    assert!(read_cache(&connection, "old").is_none());
+    assert!(read_cache(&connection, "new").is_some());
+}
+
+/// 仅查缓存时，未命中返回空音频，已命中时直接返回。监听队列应始终为空。
+#[tokio::test]
+async fn cache_only_skips_network_and_preserves_automatic_skip() {
+    let service = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    service.set_nonblocking(true).unwrap();
+    let database = configured_database(&format!("http://{}", service.local_addr().unwrap()));
+    assert!(synthesize_audio(&database, "", &Kind::Word, true, false)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(
+        synthesize_audio(&database, "apple", &Kind::Word, false, true)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    {
+        let connection = database.0.lock().unwrap();
+        let key = current_cache_key(&connection, &Kind::Word, false, "apple").unwrap();
+        write_cache(&connection, &key, FAKE_MP3);
+    }
+    assert_eq!(
+        synthesize_audio(&database, "apple", &Kind::Word, false, true)
+            .await
+            .unwrap(),
+        FAKE_MP3
+    );
+    assert_eq!(
+        service.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+/// 读完回环请求再发送响应，避免连接关闭时丢失尚未接收的正文。
+fn accept_request(service: &std::net::TcpListener) -> std::net::TcpStream {
+    use std::io::{BufRead, BufReader, Read};
+    let (mut stream, _) = service.accept().unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(4)))
+        .unwrap();
+    let mut reader = BufReader::new(&mut stream);
+    let mut length = 0;
+    for line in reader.by_ref().lines() {
+        let line = line.unwrap();
+        if line.is_empty() {
+            break;
+        }
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
+            length = value.parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    stream
+}
+
+/// 网络请求期间凭据版本变化时丢弃旧结果，不写入过期缓存。
+#[tokio::test]
+async fn discards_cache_write_when_credential_revision_changes() {
+    use std::{
+        io::Write,
+        net::TcpListener,
+        sync::{mpsc, Arc},
+        thread,
+        time::Duration,
+    };
+
+    let service = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = service.local_addr().unwrap();
+    let request_seen = Arc::new(tokio::sync::Notify::new());
+    let request_seen_by_server = Arc::clone(&request_seen);
+    let (release_tx, release_rx) = mpsc::channel();
+    let mock = thread::spawn(move || {
+        let mut stream = accept_request(&service);
+        request_seen_by_server.notify_one();
+        release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            FAKE_MP3.len()
+        )
+        .unwrap();
+        stream.write_all(FAKE_MP3).unwrap();
+    });
+
+    let database = Arc::new(configured_database(&format!("http://{address}")));
+    let old_key = {
+        let connection = database.0.lock().unwrap();
+        current_cache_key(&connection, &Kind::Word, false, "apple").unwrap()
+    };
+    let mut task = tokio::spawn({
+        let database = Arc::clone(&database);
+        async move { synthesize_audio(&database, "apple", &Kind::Word, false, false).await }
+    });
+    tokio::select! {
+        () = request_seen.notified() => {}
+        result = &mut task => panic!("合成请求未到达模拟服务: {result:?}"),
+    }
+    {
+        let connection = database.0.lock().unwrap();
+        connection
+            .execute(
+                "UPDATE speech_settings SET credential_slot = 'next-credential' WHERE id = 1",
+                [],
+            )
+            .unwrap();
+    }
+    release_tx.send(()).unwrap();
+    let audio = task.await.unwrap().unwrap();
+    assert_eq!(audio, FAKE_MP3);
+    let connection = database.0.lock().unwrap();
+    assert!(read_cache(&connection, &old_key).is_none());
+    let count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM speech_cache", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    drop(connection);
+    mock.join().unwrap();
+}
+
+/// 合成时返回限流秒数，试听与音色列表仅展示中文原因。
+#[tokio::test]
+async fn formats_retry_after_for_synthesis_and_human_for_preview_and_voices() {
+    use std::io::Write;
+    let service = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = normalize_endpoint(&format!("http://{}", service.local_addr().unwrap()))
+        .unwrap()
+        .unwrap();
+    let mock = std::thread::spawn(move || {
+        for header in [
+            "Retry-After: 7\r\n",
+            "",
+            "Retry-After: later\r\n",
+            "Retry-After: Fri, 25 Dec 2026 10:00:02 GMT\r\n",
+            "",
+            "",
+        ] {
+            let mut stream = accept_request(&service);
+            write!(stream, "HTTP/1.1 429 Too Many Requests\r\n{header}Content-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        }
+    });
+    for retry_after in ["7", "1", "1", "Fri, 25 Dec 2026 10:00:02 GMT"] {
+        let error = transport::synthesize(endpoint.clone(), None, "apple", "en-US-AvaNeural", 0.9)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            format!("429:{retry_after}:语音服务请求过多，请稍后重试。")
+        );
+    }
+    let preview =
+        transport::synthesize_preview(endpoint.clone(), None, SAMPLE, "en-US-AvaNeural", 1.0)
+            .await
+            .unwrap_err();
+    assert_eq!(preview, "语音服务请求过多，请稍后重试。");
+    let voices = transport::list_voices(endpoint, None).await.unwrap_err();
+    assert_eq!(voices, "语音服务请求过多，请稍后重试。");
+    mock.join().unwrap();
 }
 
 /// 声音响应拒绝错误页，音色列表仅暴露合法的英语选项。

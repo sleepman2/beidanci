@@ -2,25 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { AudioLines, Radio, Save, Square, Volume2 } from 'lucide-vue-next'
 import { invoke } from '@tauri-apps/api/core'
-import { previewSpeech, speechError, speechSettingsChanged, stopSpeech } from './index'
-
-/** 后端返回的语音设置，不包含密钥。 */
-interface Preferences {
-  /** 用户配置的兼容服务地址。 */
-  baseUrl: string
-  /** 用于学习发音的音色 ID。 */
-  voice: string
-  /** 单词语速倍数。 */
-  wordSpeed: number
-  /** 例句语速倍数。 */
-  sentenceSpeed: number
-  /** 是否自动发音和预取单词。 */
-  autoWord: boolean
-  /** 是否自动朗读例句。 */
-  autoSentence: boolean
-  /** 当前已保存服务是否有密钥引用。 */
-  hasKey: boolean
-}
+import { previewSpeech, speechError, speechSettingsChanged, stopSpeech, type Preferences } from './index'
 
 /** 每次只执行一个表单操作。 */
 type Task = 'load' | 'save' | 'voices' | 'test' | 'preview'
@@ -110,10 +92,11 @@ function load(): void {
 /** 保存表单并清空输入中的密钥。 */
 function save(): void {
   void run('save', async () => {
-    form.value = await invoke<Preferences>('save_speech', { draft: draft() })
+    const changes = draft()
+    form.value = await invoke<Preferences>('save_speech', { draft: changes })
+    speechSettingsChanged(form.value, Boolean(changes.key) || changes.clearKey)
     key.value = ''
     clearKey.value = false
-    speechSettingsChanged()
     return '语音设置已保存。'
   })
 }
@@ -226,6 +209,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <p class="feedback">配置服务后，学习页会联网准备当前及后四题的单词和首条英文例句。关闭自动播放仍会准备，收起到托盘时暂停。音频缓存最多 128 条、共 2 MiB。</p>
       <div class="actions">
         <button type="submit" class="primary"><Save :size="16" aria-hidden="true" /> 保存设置</button>
         <button type="button" @click="test(false)"><Radio :size="16" aria-hidden="true" /> 测试连接</button>

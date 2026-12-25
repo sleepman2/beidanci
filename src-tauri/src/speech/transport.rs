@@ -56,6 +56,32 @@ struct Voice {
     id: String,
 }
 
+/// 429 响应的错误格式，学习页合成需要机器可读的重试时间。
+#[derive(Clone, Copy)]
+enum ThrottleStyle {
+    /// 试听和音色列表保留原有面向用户的提示。
+    Human,
+    /// 学习页合成同时返回重试时间。
+    Detailed,
+}
+
+impl ThrottleStyle {
+    /// 秒数直接传递，HTTP 日期由前端按本机时钟换算。
+    fn error(self, response: &Response) -> String {
+        if matches!(self, Self::Human) {
+            return "语音服务请求过多，请稍后重试。".into();
+        }
+        let retry_after = response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| value.parse::<u64>().is_ok() || value.ends_with(" GMT"))
+            .unwrap_or("1");
+        format!("429:{retry_after}:语音服务请求过多，请稍后重试。")
+    }
+}
+
 /// 获取连接池，将客户端初始化失败转成简洁的中文提示。
 fn client() -> Result<&'static Client, String> {
     CLIENT
@@ -85,13 +111,17 @@ fn network_error(error: reqwest::Error) -> String {
 }
 
 /// 检查 HTTP 状态并限制响应体大小。
-async fn response_body(mut response: Response, limit: usize) -> Result<Vec<u8>, String> {
+async fn response_body(
+    mut response: Response,
+    limit: usize,
+    throttle: ThrottleStyle,
+) -> Result<Vec<u8>, String> {
     let status = response.status();
     if !status.is_success() {
         return Err(match status.as_u16() {
             401 | 403 => "语音服务拒绝鉴权，请检查密钥。".into(),
             404 => "语音服务没有提供此接口，请检查服务地址。".into(),
-            429 => "语音服务请求过多，请稍后重试。".into(),
+            429 => throttle.error(&response),
             _ if status.is_redirection() => "语音服务返回重定向，请直接填写最终服务地址。".into(),
             _ => format!("语音服务请求失败（HTTP {}）。", status.as_u16()),
         });
@@ -118,13 +148,14 @@ pub(super) fn looks_like_mp3(bytes: &[u8]) -> bool {
         || (bytes.len() >= 4 && bytes[0] == 0xff && bytes[1] & 0xe6 == 0xe2)
 }
 
-/// 请求 MP3 音频，响应异常时返回中文错误。
-pub(super) async fn synthesize(
+/// 发送合成请求，并按调用场景格式化限流错误。
+async fn synthesize_with_throttle(
     endpoint: Url,
     key: Option<&str>,
     input: &str,
     voice: &str,
     speed: f64,
+    throttle: ThrottleStyle,
 ) -> Result<Vec<u8>, String> {
     let request = client()?.post(endpoint).json(&Synthesis {
         model: MODEL,
@@ -137,11 +168,33 @@ pub(super) async fn synthesize(
         .send()
         .await
         .map_err(network_error)?;
-    let bytes = response_body(response, MAX_AUDIO_BYTES).await?;
+    let bytes = response_body(response, MAX_AUDIO_BYTES, throttle).await?;
     if !looks_like_mp3(&bytes) {
         return Err("语音服务未返回有效的 MP3 音频。".into());
     }
     Ok(bytes)
+}
+
+/// 请求学习页 MP3 音频，429 时返回带重试时间的错误。
+pub(super) async fn synthesize(
+    endpoint: Url,
+    key: Option<&str>,
+    input: &str,
+    voice: &str,
+    speed: f64,
+) -> Result<Vec<u8>, String> {
+    synthesize_with_throttle(endpoint, key, input, voice, speed, ThrottleStyle::Detailed).await
+}
+
+/// 请求试听 MP3 音频，429 时保持面向用户的中文提示。
+pub(super) async fn synthesize_preview(
+    endpoint: Url,
+    key: Option<&str>,
+    input: &str,
+    voice: &str,
+    speed: f64,
+) -> Result<Vec<u8>, String> {
+    synthesize_with_throttle(endpoint, key, input, voice, speed, ThrottleStyle::Human).await
 }
 
 /// 从合成接口的版本路径推导同源音色接口。
@@ -156,7 +209,7 @@ pub(super) async fn list_voices(
         .send()
         .await
         .map_err(network_error)?;
-    let bytes = response_body(response, MAX_VOICE_BYTES).await?;
+    let bytes = response_body(response, MAX_VOICE_BYTES, ThrottleStyle::Human).await?;
     parse_voices(&bytes)
 }
 

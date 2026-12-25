@@ -21,7 +21,7 @@ pub struct Preferences {
     pub(super) word_speed: f64,
     /// 例句的语速倍数。
     pub(super) sentence_speed: f64,
-    /// 切换单词时是否自动发音及预取。
+    /// 切换单词时是否自动发音，学习页预取独立于此开关。
     pub(super) auto_word: bool,
     /// 切换例句时是否自动发音。
     pub(super) auto_sentence: bool,
