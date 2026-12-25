@@ -1,49 +1,15 @@
 :root {
   font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   color-scheme: light;
-  --ink: #173e37;
-  --muted: #657b75;
-  --accent: #136d59;
-  --accent-hover: #0c5948;
-  --on-accent: #fff;
-  --canvas: #f8faf7;
-  --paper: #fff;
-  --soft: #e7f4ed;
-  --line: #dfe9e4;
-  --error: #9b3639;
-  --error-bg: #fff0ea;
-  --review-ink: #b56a34;
-  --review-bg: #fff1df;
-  --subtle: #f2f6f2;
-  --secondary-ink: #516b63;
-  --chart-learn: #29967c;
-  --chart-review: #edb476;
   color: var(--ink);
   background: var(--canvas);
   font-size: 15px;
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
 }
-/* 主题由用户显式选择，同时同步系统绘制的表单控件和滚动条。 */
+/* 原生表单控件和滚动条使用当前实际生效的明暗分组。 */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --ink: #e2efe9;
-  --muted: #a2b8b1;
-  --accent: #80dabb;
-  --accent-hover: #98e9cd;
-  --on-accent: #0a352b;
-  --canvas: #101917;
-  --paper: #182522;
-  --soft: #223e36;
-  --line: #354b44;
-  --error: #ffaaa2;
-  --error-bg: #422927;
-  --review-ink: #ffc28a;
-  --review-bg: #433427;
-  --subtle: #23332f;
-  --secondary-ink: #b9cec7;
-  --chart-learn: #5ec7a6;
-  --chart-review: #f3b77d;
 }
 * { box-sizing: border-box; }
 body, h1, h2, p { margin: 0; }
@@ -135,8 +101,16 @@ main { min-width: 0; flex: 1; display: flex; flex-direction: column; --gutter: c
 .study-name { font-size: 13px; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .notice { margin: 0 var(--gutter) 10px; background: var(--error-bg); color: var(--error); border-radius: 12px; padding: 6px 15px; overflow-wrap: anywhere; }
 .dashboard, .action-grid, .stats-grid { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+/* 首页和主题预览共用插画。左侧铺底保护文字对比度，右侧保留插画细节。 */
+.hero, .theme-illustration {
+  --tint: 16%;
+  background: linear-gradient(96deg, var(--hero-bg) 4%,
+    color-mix(in srgb, var(--hero-bg) 92%, transparent) 33%,
+    color-mix(in srgb, var(--hero-overlay) var(--tint), transparent) 80%),
+    var(--hero-bg) url('./assets/reading.png') center / cover no-repeat;
+}
+:root[data-theme="dark"] .hero, .theme-illustration[data-scheme="dark"] { --tint: 44%; }
 .hero {
-  background: #d7efe6 url('./assets/reading.png') center / cover no-repeat;
   border-radius: 19px;
   padding: clamp(22px, 3vw, 42px);
   display: flex;
@@ -148,26 +122,22 @@ main { min-width: 0; flex: 1; display: flex; flex-direction: column; --gutter: c
 .switcher { display: inline-flex; max-width: 100%; position: relative; gap: 12px; align-items: center; }
 .switcher span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .switcher select { cursor: pointer; position: absolute; inset: 0; width: 100%; opacity: 0; font-size: 15px; }
-.hero p { margin: 15px 0 8px; color: #325e52; }
+.hero p { margin: 15px 0 8px; color: var(--hero-text); }
 .hero p b { font-size: 20px; color: var(--ink); }
-.hero small { display: block; color: #3b6759; }
+.hero small { display: block; color: var(--hero-text); }
 .hero progress { appearance: none; display: block; margin: 12px 0; height: 7px; width: min(290px, 90%); }
 .hero progress::-webkit-progress-bar { background: #ffffffb5; border-radius: 6px; }
 .hero progress::-webkit-progress-value { background: var(--accent); border-radius: 6px; }
-/* 单独压低插画亮度，保留文字和操作按钮的原始对比度。 */
-:root[data-theme="dark"] .hero {
-  background-color: #18362e;
-  background-image: linear-gradient(92deg, #15372ffc 5%, #15372fee 32%, #10252154 81%),
-                    url('./assets/reading.png');
-}
-:root[data-theme="dark"] .hero :is(p, small) { color: #d0e7df; }
 :root[data-theme="dark"] .hero progress::-webkit-progress-bar { background: #ffffff35; }
 .welcome .hero { min-height: clamp(225px, 26vw, 315px); }
 .welcome .primary { margin-top: 14px; min-height: 44px; }
 .card { min-width: 0; background: var(--paper); border: 1px solid var(--line); border-radius: 16px; padding: clamp(16px, 2vw, 26px); }
 .action-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .action, .book-option { display: flex; align-items: center; gap: 16px; text-align: left; }
-.action:enabled:hover, .task-row:has(.task-info:hover) { border-color: #98c3af; box-shadow: 0 6px 18px #143e340a; }
+.action:enabled:hover, .task-row:has(.task-info:hover) {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--ink) 4%, transparent);
+}
 .action b, .book-option b, .task-info b { display: block; font-size: 17px; }
 .action small, .book-option small, .task-info > small, .known-list small { display: block; margin-top: 4px; }
 .tile { width: 50px; height: 50px; border-radius: 15px; background: var(--soft); color: var(--accent); }
@@ -235,7 +205,9 @@ main { min-width: 0; flex: 1; display: flex; flex-direction: column; --gutter: c
   .mode-picker button { padding-inline: 8px; }
   .mode-picker span { display: none; }
   .hero, .welcome .hero {
-    background-image: linear-gradient(90deg, #e1f3eafa, #e1f3eacf 46%, transparent 74%), url('./assets/reading.png');
+    background-image: linear-gradient(90deg, var(--hero-bg),
+      color-mix(in srgb, var(--hero-bg) 93%, transparent) 46%,
+      color-mix(in srgb, var(--hero-overlay) var(--tint), transparent) 78%), url('./assets/reading.png');
     background-position: 72% center;
     min-height: 166px;
   }

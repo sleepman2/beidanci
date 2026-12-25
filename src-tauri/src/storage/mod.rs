@@ -1,3 +1,4 @@
+pub mod appearance;
 mod input;
 #[cfg(test)]
 mod tests;
@@ -83,6 +84,11 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
             id INTEGER PRIMARY KEY CHECK (id = 1),
             dark INTEGER NOT NULL CHECK (dark IN (0, 1))
         );
+        CREATE TABLE IF NOT EXISTS appearance_preferences (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            mode TEXT NOT NULL CHECK (mode IN ('light', 'dark', 'system')),
+            themes TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS words (
             task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
             position INTEGER NOT NULL,
@@ -110,40 +116,6 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
             word_key TEXT PRIMARY KEY NOT NULL
         );",
     )
-}
-
-/// 未指定模式时读取上次的选择，首次使用及旧版升级默认日间模式。
-fn dark_mode_in(conn: &Connection, dark: Option<bool>) -> Result<bool> {
-    if let Some(enabled) = dark {
-        conn.execute(
-            "INSERT INTO appearance (id, dark) VALUES (1, ?1)
-             ON CONFLICT (id) DO UPDATE SET dark = excluded.dark",
-            [enabled],
-        )?;
-        return Ok(enabled);
-    }
-    Ok(conn
-        .query_row("SELECT dark FROM appearance WHERE id = 1", [], |row| {
-            row.get(0)
-        })
-        .optional()?
-        .unwrap_or(false))
-}
-
-/// 读写应用级显示模式，原生标题栏和页面使用同一份已保存的偏好。
-#[tauri::command]
-pub fn dark_mode(
-    app: tauri::AppHandle,
-    db: State<'_, Database>,
-    dark: Option<bool>,
-) -> std::result::Result<bool, String> {
-    let enabled = with_database(db, |conn| dark_mode_in(conn, dark))?;
-    app.set_theme(Some(if enabled {
-        tauri::Theme::Dark
-    } else {
-        tauri::Theme::Light
-    }));
-    Ok(enabled)
 }
 
 /// 读取任务列表、活动任务、全局熟词及最近的练习日志。

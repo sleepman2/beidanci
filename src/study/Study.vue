@@ -650,7 +650,7 @@ onBeforeUnmount(() => {
 }
 .option span { flex: 1; }
 .option.correct { border-color: var(--accent, #17624d); background: var(--soft, #e7f2e9); }
-.option.incorrect { border-color: var(--study-error); color: var(--study-error); }
+.option.incorrect { border-color: var(--study-error); color: var(--study-error); background: var(--error-bg); }
 .skip { margin-top: 6px; color: var(--muted, #576f65); }
 kbd {
   display: inline-grid;

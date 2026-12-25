@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, watchEffect } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window'
 import {
-  BookOpen, Check, Expand, House, LibraryBig, Moon, PanelTopClose, Pencil, Pin, PinOff,
+  BookOpen, Check, Expand, House, LibraryBig, Moon, Palette, PanelTopClose, Pencil, Pin, PinOff,
   Plus, Search, Settings2, Star, Sun, Trash2, X,
 } from 'lucide-vue-next'
 import Dashboard from './Dashboard.vue'
 import TaskEditor from './tasks/TaskEditor.vue'
 import Study from './study/Study.vue'
 import Settings from './speech/Settings.vue'
+import ThemeSettings from './themes/Settings.vue'
+import { cssVariables, useAppearance } from './themes'
 import { useLibrary } from './store'
 import type { Task, TaskForm, Word } from './model'
 
@@ -19,18 +21,26 @@ const navigation = [
   { name: '学习任务', icon: LibraryBig },
   { name: '熟词本', icon: Star },
   { name: '发音设置', icon: Settings2 },
+  { name: '外观设置', icon: Palette },
 ] as const
 /** 当前显示的主页面。 */
 const page = ref<typeof navigation[number]['name']>('今日学习')
 /** 两个模式共用相同的选择控件，窄窗口保留图标和可访问名称。 */
 const displayModes = [
-  { label: '日间', icon: Sun, dark: false },
-  { label: '夜间', icon: Moon, dark: true },
+  { label: '日间', icon: Sun, mode: 'light' },
+  { label: '夜间', icon: Moon, mode: 'dark' },
 ] as const
-/** 全部页面和弹窗共享桌面应用的显示偏好。 */
-const darkMode = ref(false)
-/** 串行保存外观偏好，避免重复点击导致界面和落库顺序不同。 */
-const changingMode = ref(false)
+/** 外观设置页和顶部快捷按钮共用同一个已保存的外观。 */
+const appearance = useAppearance()
+/** 卸载时移除系统主题监听。 */
+let stopWatchingTheme: (() => void) | undefined
+
+watchEffect(() => {
+  // 页面、弹窗与浏览器原生控件共用 HTML 根元素的主题。
+  const root = document.documentElement
+  root.dataset.theme = appearance.scheme
+  for (const [key, color] of Object.entries(cssVariables(appearance.colors))) root.style.setProperty(key, color)
+})
 /** 共享学习数据。 */
 const library = useLibrary()
 /** 初次读取结束前避免闪现空任务引导。 */
@@ -73,20 +83,6 @@ watch(() => [library.now, library.counts.next], (_, __, onCleanup) => {
   onCleanup(() => window.clearTimeout(timer))
 }, { immediate: true })
 
-/** 启动时传空值读取偏好，用户切换时只更新界面配色。 */
-async function applyMode(dark: boolean | null) {
-  if (changingMode.value || dark === darkMode.value) return
-  changingMode.value = true
-  try {
-    darkMode.value = await invoke<boolean>('dark_mode', { dark })
-    document.documentElement.dataset.theme = darkMode.value ? 'dark' : 'light'
-  } catch (reason) {
-    library.error = '读取或保存显示模式失败，' + String(reason)
-  } finally {
-    changingMode.value = false
-  }
-}
-
 /** 初始化本地任务，错误时保留重试入口。 */
 async function load() {
   ready.value = await library.init()
@@ -97,10 +93,15 @@ onMounted(async () => {
   void load()
   void invoke<boolean>('hotkey_enabled').then(enabled => { hotkey.value = enabled })
   // 在首次显示前恢复主题，避免夜间启动时闪白。读取失败时仍显示日间界面和错误提示。
-  await applyMode(null)
+  stopWatchingTheme = appearance.watchSystemTheme()
+  await appearance.init()
+  await nextTick()
   await desktop.show()
 })
-onUnmounted(() => window.removeEventListener('focus', syncTime))
+onUnmounted(() => {
+  window.removeEventListener('focus', syncTime)
+  stopWatchingTheme?.()
+})
 
 /** 切换迷你面板时保存正常窗口的逻辑尺寸，兼容不同系统缩放。 */
 async function resize() {
@@ -173,11 +174,11 @@ async function confirmDelete() {
         </div>
         <span v-else class="study-name">{{ library.data?.task.name }}</span>
         <div class="row">
-          <div class="mode-picker" role="group" aria-label="显示模式">
+          <div v-if="page !== '外观设置'" class="mode-picker" role="group" aria-label="显示模式">
             <button v-for="option in displayModes" :key="option.label" type="button"
               :title="option.label + '模式'" :aria-label="option.label + '模式'"
-              :aria-pressed="darkMode === option.dark" :disabled="changingMode"
-              @click="applyMode(option.dark)">
+              :aria-pressed="appearance.prefs.mode === option.mode" :disabled="appearance.saving"
+              @click="appearance.setMode(option.mode)">
               <component :is="option.icon" :size="16" aria-hidden="true" />
               <span>{{ option.label }}</span>
             </button>
@@ -194,6 +195,10 @@ async function confirmDelete() {
         {{ library.error }}
         <button v-if="!ready" class="secondary" @click="load">重试</button>
         <button v-else class="icon-btn" title="关闭提示" @click="library.error = ''"><X :size="16"/></button>
+      </div>
+      <div v-if="appearance.error && !editor" class="notice row" role="alert">
+        {{ appearance.error }}
+        <button class="icon-btn" title="关闭提示" @click="appearance.error = ''"><X :size="16"/></button>
       </div>
       <Study v-if="library.session && library.data" :session="library.session" :data="library.data"
         :compact="compact" :busy="library.busy" :can-undo="!!library.beforeMark"
@@ -236,7 +241,8 @@ async function confirmDelete() {
               </div>
             </section>
           </template>
-          <section v-else class="card preferences"><Settings/></section>
+          <section v-else-if="page === '发音设置'" class="card preferences"><Settings/></section>
+          <ThemeSettings v-else/>
         </div>
       </div>
     </main>

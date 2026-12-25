@@ -1,16 +1,17 @@
 use std::path::PathBuf;
 
+use super::appearance::{dark_mode_in, Mode};
 use super::*;
 
 /// 在真实文件上验证断点恢复和跨连接并发，退出测试时清理文件。
-struct TestDb {
+pub(super) struct TestDb {
     /// 测试专用 SQLite 文件的绝对路径。
     path: PathBuf,
 }
 
 impl TestDb {
     /// 建立每个测试独有的临时数据库位置。
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -28,7 +29,7 @@ impl TestDb {
     }
 
     /// 模拟应用启动时打开同一个数据库并运行初始化。
-    fn connect(&self) -> Connection {
+    pub(super) fn connect(&self) -> Connection {
         let conn = Connection::open(&self.path).unwrap();
         init(&conn).unwrap();
         conn
@@ -97,19 +98,20 @@ fn remembers_display_mode_across_restarts() {
     save_step_in(&mut conn, id, 0, change).unwrap();
     let original = open_task_in(&mut conn, id).unwrap();
     // 仅在用例专用的临时库中模拟还没有外观设置表的旧版。
-    conn.execute_batch("DROP TABLE appearance").unwrap();
-    drop(conn);
-
-    let conn = db.connect();
-    assert!(!dark_mode_in(&conn, None).unwrap());
-    assert!(dark_mode_in(&conn, Some(true)).unwrap());
+    conn.execute_batch("DROP TABLE appearance; DROP TABLE appearance_preferences;")
+        .unwrap();
     drop(conn);
 
     let mut conn = db.connect();
-    assert!(dark_mode_in(&conn, None).unwrap());
-    assert!(dark_mode_in(&conn, Some(true)).unwrap());
-    assert!(!dark_mode_in(&conn, Some(false)).unwrap());
-    assert!(!dark_mode_in(&conn, None).unwrap());
+    assert_eq!(dark_mode_in(&mut conn, None).unwrap(), Mode::Light);
+    assert_eq!(dark_mode_in(&mut conn, Some(true)).unwrap(), Mode::Dark);
+    drop(conn);
+
+    let mut conn = db.connect();
+    assert_eq!(dark_mode_in(&mut conn, None).unwrap(), Mode::Dark);
+    assert_eq!(dark_mode_in(&mut conn, Some(true)).unwrap(), Mode::Dark);
+    assert_eq!(dark_mode_in(&mut conn, Some(false)).unwrap(), Mode::Light);
+    assert_eq!(dark_mode_in(&mut conn, None).unwrap(), Mode::Light);
     assert_eq!(open_task_in(&mut conn, id).unwrap(), original);
 }
 

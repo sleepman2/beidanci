@@ -103,7 +103,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             hotkey_enabled,
-            storage::dark_mode,
+            storage::appearance::dark_mode,
+            storage::appearance::get_appearance,
+            storage::appearance::save_appearance,
             storage::overview,
             storage::create_task,
             storage::edit_task,

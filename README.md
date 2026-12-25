@@ -20,7 +20,13 @@
 3. 完成选择释义、看词想义和看义想词等练习。拾词用 FSRS 安排复习时间，首页显示当前任务的到期复习和最近一周的学习统计。
 4. 学习时可将单词加入熟词本。熟词在所有任务中共用，可以在熟词本里搜索或取消标记。
 
-应用支持日间和夜间主题、学习浮窗及系统托盘。按 `Ctrl+Alt+B` 可显示或隐藏主窗口，前提是该快捷键未被其他程序占用。
+应用支持学习浮窗及系统托盘。按 `Ctrl+Alt+B` 可显示或隐藏主窗口，前提是该快捷键未被其他程序占用。
+
+### 外观与主题
+
+在「外观设置」中可以从 8 套内置主题里分别选择日间和夜间配色，也可以选择「跟随系统」，让拾词随 Windows 切换。点击「新建主题」即可调色并实时预览。
+
+创建、编辑、导入和导出 JSON 主题的方法及颜色字段说明见[主题说明书](docs/themes.md)。主题选择和自定义交互参考了 [Winc](https://github.com/DEEIX-AI/Winc)。
 
 ### 内置词库来源
 
@@ -100,7 +106,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 npm run release
 ```
 
-单独构建可运行 `npm run release:full` 或 `npm run release:lite`。安装程序和独立运行压缩包位于 `release/<版本号>/`，如 `release/0.2.0/`。直接运行 `npm run tauri build` 默认生成精简版。
+单独构建可运行 `npm run release:full` 或 `npm run release:lite`。安装程序和独立运行压缩包位于 `release/<版本号>/`，如 `release/0.2.5/`。直接运行 `npm run tauri build` 默认生成精简版。
 
 ## Winc 插件
 
