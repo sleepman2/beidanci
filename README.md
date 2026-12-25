@@ -83,30 +83,13 @@ JSON 文件使用对象数组，JSONL 文件每行写一个对象。通用格式
 - **`travisvn/openai-edge-tts`** 可用 Docker 部署，提供拾词所需的 OpenAI 兼容合成接口。容器与拾词运行在同一台电脑且映射到 `5050` 端口时，在「服务地址」填写 `http://localhost:5050/v1`。启用鉴权时，在「API 密钥」填入容器配置的 `API_KEY`。[Docker Hub 部署说明](https://hub.docker.com/r/travisvn/openai-edge-tts)
 - **`DIYgod/cloudflare-edge-tts`** 在 Cloudflare Workers 上运行，原生合成接口为 `POST /tts`。接入拾词时，需通过适配层提供 `POST /v1/audio/speech`，把请求中的 `input` 映射为 `text`，转发音色并返回 MP3。要使用「获取音色」，还需提供 `GET /v1/voices`，将上游音色的 `ShortName` 映射为 `id`。在拾词中填写适配服务的地址。[项目说明](https://github.com/DIYgod/cloudflare-edge-tts)
 
-填好配置后，勾选「启用 Edge TTS」，点击「测试连接」或「试听例句」，然后保存设置。
+填好配置后，点击「测试连接」或「试听例句」，然后点击「保存设置」即可在学习页使用发音。未填写服务地址时，学习页会提示「发音服务未配置」。
 
 ## 本地开发
 
 前端使用 Vue 3、TypeScript、Pinia 和 Vite，桌面端使用 Tauri 2、Rust 和 SQLite。
 
-在 Windows 上准备 Node.js 22.12 或更新的受支持版本、Rust MSVC 工具链、Microsoft C++ Build Tools 和 WebView2 Runtime。详细步骤见 [Tauri 环境准备文档](https://v2.tauri.app/start/prerequisites/)。
-
-```powershell
-npm ci
-npm run tauri dev
-```
-
-构建完整版时，将 [kajweb/dict 的对应快照](https://github.com/kajweb/dict/archive/3992bcb94c800a2fd38a9fd6ff95b2353e755363.zip) 保存为 `reference/dict-master.zip`。开发模式检测到压缩包时启用内置词库。精简版只需要项目源码和构建依赖。
-
-运行测试并生成 Windows x64 的两个版本。
-
-```powershell
-npm test
-cargo test --manifest-path src-tauri/Cargo.toml --locked
-npm run release
-```
-
-单独构建可运行 `npm run release:full` 或 `npm run release:lite`。安装程序和独立运行压缩包位于 `release/<版本号>/`，如 `release/0.2.5/`。直接运行 `npm run tauri build` 默认生成精简版。
+环境安装、本地启动、测试验证、常见启动问题及处理方案见 [本地开发指南](docs/development.md)。
 
 ## Winc 插件
 
