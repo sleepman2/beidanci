@@ -36,7 +36,7 @@ const library = useLibrary()
 /** 初次读取结束前避免闪现空任务引导。 */
 const ready = ref(false)
 /** 创建和编辑弹窗共用一个受控状态。 */
-const editor = shallowRef<{ task: Task | null, sample: boolean }>()
+const editor = shallowRef<{ task: Task | null, pickBook: boolean }>()
 /** 需要二次确认删除的目标，按任务主键区分同名词本。 */
 const removing = shallowRef<Task>()
 /** 熟词本按拼写和中文释义检索。 */
@@ -127,10 +127,10 @@ async function pin() {
   }
 }
 
-/** 新任务可以预选示例词本；编辑既有任务时沿用原词本。 */
-function edit(task: Task | null = null, sample = false) {
+/** 首页可直接打开选书页，编辑既有任务时沿用原词本。 */
+function edit(task: Task | null = null, pickBook = false) {
   library.error = ''
-  editor.value = { task, sample }
+  editor.value = { task, pickBook }
 }
 
 /** 创建成功直接回到新任务首页，编辑则留在任务管理页。 */
@@ -240,7 +240,7 @@ async function confirmDelete() {
         </div>
       </div>
     </main>
-    <TaskEditor v-if="editor" :task="editor.task" :sample="editor.sample" :busy="library.busy" :error="library.error"
+    <TaskEditor v-if="editor" :task="editor.task" :pick-book="editor.pickBook" :busy="library.busy" :error="library.error"
       @save="save" @close="editor = undefined; library.error = ''" />
   </div>
 </template>

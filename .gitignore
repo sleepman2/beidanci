@@ -5,7 +5,8 @@ src-tauri/gen/
 .audit/
 /release/
 /plugins/winc/*.zip
-# 本地第三方词本及其原始压缩包，公开构建使用独立示例。
+# 第三方词本只作为本地构建输入，避免把原始资料提交到仓库。
+/reference/dict-master.zip
 /ChuZhong_3.json
 /1521164652700_ChuZhong_3.zip
 .env

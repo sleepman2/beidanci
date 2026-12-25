@@ -1,7 +1,8 @@
 import type { Word, Pair } from '../model'
+import { repairSentence } from './sentences'
 
-/** 这些键会影响按词条键索引的普通对象。 */
-const unsafeKeys = new Set(['__proto__', 'constructor', 'prototype'])
+/** 进度只按单层键存取，普通对象没有名为 prototype 的继承属性。 */
+const unsafeKeys = new Set(['__proto__', 'constructor'])
 
 /** 把解析结果限制在未知类型，并统一使用中文格式错误。 */
 function readJson(text: string, formatError: string): unknown {
@@ -38,15 +39,20 @@ function readText(value: unknown, field: string, required = false): string {
 }
 
 /** 读取双语列表，并在错误中定位到具体条目和字段。 */
-function readPairs(value: unknown, field: string, enKey = 'en', zhKey = 'zh'): Pair[] {
+function readPairs(value: unknown, field: string, enKey = 'en', zhKey = 'zh', wordKey?: string): Pair[] {
   return readArray(value, field).map((item, index) => {
     /** 双语字段缺失时指出在源列表中的位置。 */
     const location = `${field}[${index + 1}]`
     const pair = readObject(item, location)
-    return {
-      en: readText(pair[enKey], `${location}.${enKey}`, true),
-      zh: readText(pair[zhKey], `${location}.${zhKey}`, true),
+    /** 只有传入词头的有道例句才使用经过核对的修正规则。 */
+    const en = readText(pair[enKey], `${location}.${enKey}`, wordKey === undefined)
+    const zh = readText(pair[zhKey], `${location}.${zhKey}`, wordKey === undefined)
+    if (wordKey !== undefined) {
+      const repaired = repairSentence(wordKey, en, zh)
+      if (repaired) return repaired
     }
+    if (en && zh) return { en, zh }
+    throw new Error(`${location}.${en ? zhKey : enKey} 不能为空`)
   })
 }
 
@@ -57,13 +63,14 @@ function readOriginalPairs(
   list: string,
   enKey: string,
   zhKey: string,
+  wordKey?: string,
 ): Pair[] {
   if (value === undefined) return []
-  return readPairs(readObject(value, group)[list], `${group}.${list}`, enKey, zhKey)
+  return readPairs(readObject(value, group)[list], `${group}.${list}`, enKey, zhKey, wordKey)
 }
 
 /** 映射从外部导入的有道词本中的嵌套词义、发音、例句和短语。 */
-function readOriginal(row: Record<string, unknown>): Omit<Word, 'key' | 'word'> {
+function readOriginal(row: Record<string, unknown>, key: string): Omit<Word, 'key' | 'word'> {
   /** 词条的内容层包含原始释义和学习资料。 */
   const container = readObject(row.content, 'content')
   const entry = readObject(container.word, 'content.word')
@@ -93,7 +100,7 @@ function readOriginal(row: Record<string, unknown>): Omit<Word, 'key' | 'word'> 
     phonetic: us || generic || uk,
     uk,
     meaning: translations.map(translation => translation.chinese).join('\n'),
-    sentences: readOriginalPairs(details.sentence, 'sentence', 'sentences', 'sContent', 'sCn'),
+    sentences: readOriginalPairs(details.sentence, 'sentence', 'sentences', 'sContent', 'sCn', key),
     phrases: readOriginalPairs(details.phrase, 'phrase', 'phrases', 'pContent', 'pCn'),
     mnemonic,
     definition: translations.map(translation => translation.english).filter(Boolean).join('\n'),
@@ -124,10 +131,28 @@ function readWord(value: unknown): Word {
   const key = word.toLowerCase()
   if (unsafeKeys.has(key)) throw new Error(`单词「${word}」是保留的对象键`)
 
-  return { key, word, ...(original ? readOriginal(row) : readFlat(row)) }
+  return { key, word, ...(original ? readOriginal(row, key) : readFlat(row)) }
 }
 
-/** 导入 JSONL 或 JSON 数组，按词头去重并一次报告所有词条错误。 */
+/** 同一拼写共用一张复习卡，保留首次出现的顺序和拼写，合并其余词义及配套资料。 */
+function mergeWord(first: Word, next: Word) {
+  for (const field of ['meaning', 'definition', 'mnemonic'] as const) {
+    /** 同一词义可能在两条记录中出现，按完整行去重并维持原次序。 */
+    const lines = [...first[field].split('\n'), ...next[field].split('\n')]
+    first[field] = [...new Set(lines.filter(Boolean))].join('\n')
+  }
+  first.phonetic ||= next.phonetic
+  first.uk ||= next.uk
+  for (const field of ['sentences', 'phrases'] as const) {
+    for (const pair of next[field]) {
+      if (!first[field].some(item => item.en === pair.en && item.zh === pair.zh)) {
+        first[field].push(pair)
+      }
+    }
+  }
+}
+
+/** 导入 JSONL 或 JSON 数组，按词头合并并一次报告所有词条错误。 */
 export function parseBook(input: string): Word[] {
   /** 去除文件开头的 BOM，并保留 JSONL 相对于原文件的行号。 */
   const source = input.replace(/^\uFEFF/, '')
@@ -148,7 +173,9 @@ export function parseBook(input: string): Word[] {
     try {
       /** 验证完整词条后去重，避免把无效的重复词条隐藏起来。 */
       const word = readWord(line === undefined ? row : readJson(line, 'JSON 格式无效'))
-      if (!words.has(word.key)) words.set(word.key, word)
+      const first = words.get(word.key)
+      if (first) mergeWord(first, word)
+      else words.set(word.key, word)
     } catch (error) {
       /** 错误指向文件行号或数组内从一开始计数的词条位置。 */
       const location = isArray ? `第 ${index + 1} 项` : `第 ${index + 1} 行`

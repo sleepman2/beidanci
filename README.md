@@ -1,22 +1,34 @@
 # 拾词
 
-拾词是一个面向 Windows 的本地英语词汇学习应用。导入自己的词本后，可以按组学习新词、复习到期单词，并在退出后继续上一次的练习。
+拾词是一个面向 Windows 的本地英语词汇学习应用。选择内置词库或导入自己的词本后，可以按组学习新词、复习到期单词，并在退出后继续上一次的练习。
 
 ## 下载
 
 在 [GitHub Releases](https://github.com/sleepman2/beidanci/releases/latest) 下载 Windows x64 版本。
 
-- 安装版运行 `*-x64-setup.exe` 后，从开始菜单打开拾词。
-- 独立运行版直接打开 `beidanci.exe`。
+| 版本 | 安装版 | 独立运行版 |
+| --- | --- | --- |
+| 完整版，内置 81 本离线词书 | `beidanci-full-x64-setup.exe` | `beidanci-full-x64-portable.zip` |
+| 精简版，自行导入词本 | `beidanci-lite-x64-setup.exe` | `beidanci-lite-x64-portable.zip` |
+
+安装版运行安装程序后，从开始菜单打开拾词。独立运行版解压到自己的文件夹，双击 `beidanci.exe`。两个版本使用同一份本机学习数据。切换版本前请从系统托盘退出拾词，已经创建的任务可以在任一版本中继续学习。
 
 ## 使用
 
-1. 从首页打开「英语示例词本」，用随应用提供的 20 个单词开始练习。也可以在新建任务时选择自己的 JSON 或 JSONL 词本文件。
+1. 在首页或「学习任务」中创建任务。完整版可以点击「选择内置词库」，按分类、书名、考试缩写或教材版本查找词书。两个版本都可以点击「选择文件」导入本地 JSON 或 JSONL 词本。
 2. 选择每组 10、15 或 20 个词，按词本顺序学习或随机抽取，也可以启用拼写测试。
 3. 完成选择释义、看词想义和看义想词等练习。拾词用 FSRS 安排复习时间，首页显示当前任务的到期复习和最近一周的学习统计。
 4. 学习时可将单词加入熟词本。熟词在所有任务中共用，可以在熟词本里搜索或取消标记。
 
 应用支持日间和夜间主题、学习浮窗及系统托盘。按 `Ctrl+Alt+B` 可显示或隐藏主窗口，前提是该快捷键未被其他程序占用。
+
+### 内置词库来源
+
+完整版收录 [kajweb/dict](https://github.com/kajweb/dict) 的 [book 目录](https://github.com/kajweb/dict/tree/3992bcb94c800a2fd38a9fd6ff95b2353e755363/book) 中的 81 本词书，书名和标签来自该项目的 `bookLists.txt`。感谢原项目作者整理分享。词库资料的权利归相应权利人所有。
+
+精简版用户也可以单独下载需要的词本 ZIP，解压出其中的 `.json` 文件，通过「学习任务 → 创建任务 → 选择文件」导入。下载整个仓库时，先解压外层，再解压 `book` 目录中所选的词本。
+
+拾词对同一本内的重复词头合并释义、例句和短语，保留首次出现的拼写及顺序。列表显示合并后的有效词数。原始数据中的 203 处不完整例句使用 AI 补写的双语内容，另修正了 6 处中英颠倒或缺少英文的例句。构建和导入时按词头和双语原文离线匹配。其他未识别的残缺记录会提示具体位置，方便修正后重新导入。
 
 ### 词本格式
 
@@ -44,7 +56,7 @@ JSON 文件使用对象数组，JSONL 文件每行写一个对象。通用格式
 
 1. 每个词条必须包含两个非空字符串字段。`word` 是英文单词或短语，`meaning` 是中文释义。保留原有拼写、词性和释义。同一词条有多个释义时，用中文分号连接。如果源数据只有英文词头，请补上常用中文释义。跳过表头、空行和无法辨认的词条。
 2. 源数据有音标、助记或英文释义时，可分别写入 `phonetic`（通用或美式音标）、`uk`（英式音标）、`mnemonic`、`definition`，值都用字符串。源数据有双语例句或短语时，可写入 `sentences` 或 `phrases`，值为对象数组，每个对象都有非空字符串 `en`（英文）和 `zh`（中文）。缺失的可选字段直接省略，禁止输出 null 或不完整的双语条目。
-3. 保留原表顺序。比较词头时去掉首尾空白并忽略大小写，重复时保留第一条有效记录。跳过名为 `__proto__`、`constructor` 或 `prototype` 的词头。
+3. 保留原表顺序。比较词头时去掉首尾空白并忽略大小写，重复时保留首次拼写并合并不同释义。跳过名为 `__proto__` 或 `constructor` 的词头，保留英文单词 `prototype`。
 4. 只输出一个非空的合法 JSON 数组。使用双引号，不加 Markdown 代码围栏、说明文字、注释或尾逗号。如果没有可转换的词条，请说明需要补充什么。
 
 如果原表中有 trail（小径）和 lighthouse（灯塔），输出为
@@ -78,15 +90,17 @@ npm ci
 npm run tauri dev
 ```
 
-运行测试和构建 Windows x64 安装包。
+构建完整版时，将 [kajweb/dict 的对应快照](https://github.com/kajweb/dict/archive/3992bcb94c800a2fd38a9fd6ff95b2353e755363.zip) 保存为 `reference/dict-master.zip`。开发模式检测到压缩包时启用内置词库。精简版只需要项目源码和构建依赖。
+
+运行测试并生成 Windows x64 的两个版本。
 
 ```powershell
 npm test
 cargo test --manifest-path src-tauri/Cargo.toml --locked
-npm run tauri build
+npm run release
 ```
 
-在 Windows x64 工具链下，NSIS 安装程序位于 `src-tauri/target/release/bundle/nsis/`，独立运行文件位于 `src-tauri/target/release/beidanci.exe`。
+单独构建可运行 `npm run release:full` 或 `npm run release:lite`。安装程序和独立运行压缩包位于 `release/<版本号>/`，如 `release/0.2.0/`。直接运行 `npm run tauri build` 默认生成精简版。
 
 ## Winc 插件
 
@@ -94,4 +108,4 @@ npm run tauri build
 
 ## 许可证
 
-应用源码和原创示例词本采用 [MIT 许可证](LICENSE)。第三方依赖适用各自的许可证。
+拾词应用源码采用 [MIT 许可证](LICENSE)。第三方词库和依赖各自适用其原有的权利声明及许可条款。

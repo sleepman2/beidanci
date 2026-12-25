@@ -1,0 +1,111 @@
+import type { Pair } from '../model'
+
+/** 按词头和原始双语字段匹配，补齐已核对的缺译例句，并修正已确认的语言方向异常。 */
+const repairs: [word: string, sourceEn: string, sourceZh: string, en: string, zh: string][] = [
+  ['statistics', 'statistics for earnings by different age groups', '', 'The report gives statistics for earnings by different age groups.', '报告列出了各年龄段的收入统计数据。'],
+  ['amends', 'to make amends', '', 'I offered to repair the fence to make amends.', '我主动提出修好篱笆，以弥补自己的过失。'],
+  ['repent', 'repent stems', '', 'The plant spreads by means of repent stems.', '这种植物靠匍匐茎蔓延。'],
+  ['verge', 'to verge on chaos', '', 'As the crowd grew, the situation began to verge on chaos.', '随着人群不断扩大，局面开始近乎失控。'],
+  ['pat', 'a pat reply', '', 'She gave a pat reply without considering the question.', '她没有细想这个问题，便给了个敷衍的回答。'],
+  ['jury', 'jury-rigged', '', 'We jury-rigged a shelter from an old sail.', '我们用一张旧船帆临时搭了个避雨棚。'],
+  ['stainless', 'stainless steel', '', 'The sink is made of stainless steel.', '这个水槽是不锈钢做的。'],
+  ['hinder', 'the hinder parts', '', 'The horse was injured in the hinder parts of its body.', '那匹马的后半身受了伤。'],
+  ['jobbing', 'a jobbing gardener', '', 'We hired a jobbing gardener to trim the hedge.', '我们雇了一位做零工的园丁修剪树篱。'],
+  ['cursorial', 'a cursorial skeleton', '', 'The fossil shows the long legs of a cursorial skeleton.', '化石显示出适于奔跑的骨骼所具有的长腿特征。'],
+  ['cursorial', 'cursorial birds', '', 'Ostriches are cursorial birds with powerful legs.', '鸵鸟是腿部强健的善跑鸟类。'],
+  ['aliquant', '5 is an aliquant part of 12', '', '5 is an aliquant part of 12.', '5 不能整除 12。'],
+  ['aliquot', '3 is an aliquot part of 12', '', '3 is an aliquot part of 12.', '3 是 12 的约数。'],
+  ['invariant', 'a point in space, rather than its coordinates, is an invariant', '', 'A point in space, rather than its coordinates, is an invariant.', '空间中的点本身是不变量，它的坐标则会随坐标系改变。'],
+  ['noncommercial', 'noncommercial organizations', '', 'The hall is free for noncommercial organizations.', '非商业组织可免费使用这个大厅。'],
+  ['aggrieve', 'it aggrieved her much that she could not go', '', 'It aggrieved her much that she could not go.', '她不能前往，心里很难过。'],
+  ['ciliate', 'a ciliate epithelium', '', 'A ciliate epithelium lines much of the airway.', '呼吸道的大部分内壁覆有纤毛上皮。'],
+  ['ensconce', 'ensconced in a chair', '', 'He was comfortably ensconced in a chair by the fire.', '他舒舒服服地坐在炉火旁的椅子里。'],
+  ['prehensile', 'a prehensile tail', '', 'A spider monkey can grip a branch with its prehensile tail.', '蜘蛛猴能用善于抓握的尾巴勾住树枝。'],
+  ['nonplus', 'he was nonplussed by the sudden announcement', '', 'He was nonplussed by the sudden announcement.', '突如其来的通知让他不知所措。'],
+  ['reck', 'to reck nought', '', 'The young sailor seemed to reck nought of danger.', '这位年轻水手似乎全然不顾危险。'],
+  ['reparable', 'a reparable loss', '', 'A broken window is a reparable loss.', '窗户破了是可以弥补的损失。'],
+  ['spinous', 'the spinous process of a bone', '', 'The diagram shows the spinous process of a bone in the spine.', '这幅图展示了一块椎骨的棘突。'],
+  ['marmoreal', 'a marmoreal complexion', '', 'In the moonlight she had a marmoreal complexion.', '月光下，她的肤色如大理石般洁白。'],
+  ['glabrous', 'a glabrous stem', '', 'The plant has a glabrous stem and hairy leaves.', '这种植物的茎光滑无毛，叶片却有绒毛。'],
+  ['limnetic', 'the limnetic zone', '', 'Plankton drift in the limnetic zone of the lake.', '浮游生物漂浮在湖泊的敞水透光区。'],
+  ['nipping', 'a nipping wind', '', 'A nipping wind blew across the square.', '一阵刺骨的寒风吹过广场。'],
+  ['patulous', 'patulous branches', '', 'The oak shaded us with its patulous branches.', '橡树伸展的枝条为我们遮阴。'],
+  ['bullate', 'the bullate leaves of the primrose', '', 'Dew collected on the bullate leaves of the primrose.', '露水凝聚在报春花表面呈泡状隆起的叶片上。'],
+  ['somatic', 'somatic cells', '', 'Skin cells are examples of somatic cells.', '皮肤细胞属于体细胞。'],
+  ['miscible', 'alcohol is miscible with water', '', 'Alcohol is miscible with water.', '酒精能与水混溶。'],
+  ['pettish', 'a pettish child', '', 'A pettish child refused to put on his coat.', '一个闹脾气的孩子不肯穿外套。'],
+  ['trophic', 'the trophic levels of a food chain', '', 'The diagram shows the trophic levels of a food chain.', '图中展示了食物链的各个营养级。'],
+  ['pluvial', 'pluvial insurance', '', 'The farmer asked about pluvial insurance against heavy rain.', '农场主询问了保障暴雨损失的降雨保险。'],
+  ['desuetude', 'those ceremonies had fallen into desuetude', '', 'Those ceremonies had fallen into desuetude.', '那些仪式早已废止。'],
+  ['radix', '10 is the radix of the decimal system', '', '10 is the radix of the decimal system.', '10 是十进制的基数。'],
+  ['chit', 'a young chit of a thing', '', 'He dismissed her as a young chit of a thing.', '他轻蔑地把她当成一个黄毛丫头。'],
+  ['vesture', 'a vesture of cloud', '', 'The mountain wore a vesture of cloud.', '群云如衣，笼罩着山峰。'],
+  ['rive', 'a tree riven by lightning', '', 'We passed a tree riven by lightning.', '我们经过了一棵被闪电劈开的树。'],
+  ['stud', 'the park was studded with daisies', '', 'The park was studded with daisies.', '公园里点缀着朵朵雏菊。'],
+  ['nouveau', 'a nouveau hippy', '', 'In his bright new clothes, he looked like a nouveau hippy.', '穿着那身鲜艳的新衣服，他看起来像个新潮嬉皮士。'],
+  ['semiarid', 'the semiarid regions of Australia', '', 'Water is scarce in the semiarid regions of Australia.', '澳大利亚的半干旱地区水源稀少。'],
+  ['endogenous', 'endogenous rhythms', '', 'Our sleep patterns reflect endogenous rhythms.', '我们的睡眠模式反映了内在的生理节律。'],
+  ['nontraditional', 'nontraditional lifestyles', '', 'The survey explores attitudes toward nontraditional lifestyles.', '这项调查探讨了人们对非传统生活方式的态度。'],
+  ['estuarine', 'estuarine muds', '', 'Tiny crabs burrow into estuarine muds.', '小螃蟹钻进河口的淤泥里。'],
+  ['amino', 'amino group or radical', '', 'The glossary lists the term “amino group or radical”.', '术语表中列出了“氨基或氨基自由基”一词。'],
+  ['amino', 'amino acid', '', 'Glycine is an amino acid.', '甘氨酸是一种氨基酸。'],
+  ['siliceous', 'siliceous deposits', '', 'The spring left siliceous deposits on the rocks.', '泉水在岩石上留下了硅质沉积物。'],
+  ['siliceous', 'a siliceous clay', '', 'The potter chose a siliceous clay for the bowl.', '陶工选用硅质黏土制作这只碗。'],
+  ['unhindered', 'he could proceed unhindered', '', 'He could proceed unhindered.', '他可以畅通无阻地前进。'],
+  ['replant', 'she replanted the bulbs that the dog had dug up', '', 'She replanted the bulbs that the dog had dug up.', '她把狗刨出来的球茎重新种了回去。'],
+  ['placental', 'placental mammals', '', 'Whales and elephants are placental mammals.', '鲸和大象都属于有胎盘哺乳动物。'],
+  ['unfertilized', 'an unfertilized ovum', '', 'The illustration shows an unfertilized ovum.', '插图展示了一个未受精的卵细胞。'],
+  ['fair', 'the question caught him fair off his guard', '', 'The question caught him fair off his guard.', '这个问题让他完全措手不及。'],
+  ['ham', 'a ham actor', '', 'A ham actor turned the quiet scene into a spectacle.', '一个表演夸张的演员把这场安静的戏演得过了头。'],
+  ['how', 'the how of it', '', 'We know what happened, but the how of it remains a mystery.', '我们知道发生了什么，但究竟是怎么发生的仍然是个谜。'],
+  ['rush', 'a rush job', '', 'The paint was uneven because it was a rush job.', '由于是赶工完成的，油漆刷得不均匀。'],
+  ['smack', 'to smack of the sea', '', 'The soup began to smack of the sea as the clams cooked.', '随着蛤蜊逐渐煮熟，汤里开始透出海的味道。'],
+  ['date', 'his decline dates from last summer', '', 'His decline dates from last summer.', '他的身体从去年夏天开始衰弱。'],
+  ['varicose', 'a varicose ulcer', '', 'The nurse dressed a varicose ulcer on his leg.', '护士为他腿上的静脉曲张性溃疡换了药。'],
+  ['bull', 'a bull elephant', '', 'A bull elephant stood beside the river.', '一头公象站在河边。'],
+  ['duff', 'plum duff', '', 'The sailors shared a plum duff after dinner.', '水手们饭后分着吃了一份葡萄干布丁。'],
+  ['thereto', 'the form attached thereto', '', 'Please sign the letter and the form attached thereto.', '请在信件及其所附表格上签字。'],
+  ['plight', 'he plighted his word to attempt it', '', 'He plighted his word to attempt it.', '他郑重承诺要试一试。'],
+  ['tipper', 'he is a generous tipper', '', 'He is a generous tipper.', '他给小费很大方。'],
+  ['antilogarithm', '100 is the antilogarithm of 2 to base 10', '', '100 is the antilogarithm of 2 to base 10.', '以 10 为底时，2 的反对数是 100。'],
+  ['disenchant', 'she is disenchanted with the marriage', '', 'She is disenchanted with the marriage.', '她对这段婚姻已经不再抱有幻想。'],
+  ['vice', 'viceroy', '', 'The prefix vice- in viceroy means “in place of”.', 'viceroy（总督）中的前缀 vice- 表示“代替”。'],
+  ['estrange', 'he is estranged from his wife', '', 'He is estranged from his wife.', '他和妻子已经疏远了。'],
+  ['fish', '', '白葡萄酒一般配鱼。', 'White wine is usually served with fish.', '白葡萄酒一般配鱼。'],
+  ['underbid', 'Irena underbid the other dealers.', '', 'Irena underbid the other dealers.', '伊雷娜的报价低于其他经销商。'],
+  ['bruit', 'it was bruited about that the king was dead', '', 'It was bruited about that the king was dead.', '国王去世的消息传开了。'],
+  ['purported', 'a purported two million dollar deal', '', 'They investigated a purported two million dollar deal.', '他们调查了一笔据称价值两百万美元的交易。'],
+  ['unenlightened', 'a most backward, unenlightened nation', '', 'The writer described it as a most backward, unenlightened nation.', '那位作家把它描述成一个极其落后、尚未开化的国家。'],
+  ['lymphatic', 'the lymphatic vessels', '', 'Lymph flows through the lymphatic vessels.', '淋巴液通过淋巴管流动。'],
+  ['bootless', 'a bootless search', '', 'After a bootless search, we returned home.', '一番徒劳的搜寻过后，我们回家了。'],
+  ['untalented', 'an untalented but gorgeous actress', '', 'The novel portrays an untalented but gorgeous actress.', '这部小说描写了一位演技平平却容貌出众的女演员。'],
+  ['impalpable', 'impalpable shadows', '', 'Impalpable shadows drifted across the wall.', '虚无缥缈的影子从墙上掠过。'],
+  ['interlard', "to interlard one's writing with foreign phrases", '', "It is easy to interlard one's writing with foreign phrases.", '在文章中夹杂外语短语很容易。'],
+  ['scissor', 'a scissor blade', '', 'He sharpened a scissor blade on the stone.', '他在磨石上磨了一片剪刀刃。'],
+  ['quondam', 'her quondam lover', '', 'She met her quondam lover at the concert.', '她在音乐会上遇见了旧日的恋人。'],
+  ['tend', "to tend to someone's needs", '', "It takes patience to tend to someone's needs.", '照料他人的需求需要耐心。'],
+  ['come from', 'Ernst comes from Geneva', '', 'Ernst comes from Geneva.', '恩斯特来自日内瓦。'],
+
+  // 两栏都非空的原始错误只在词头和两栏原文全部匹配时修正。
+  ['silver', '…埋着15万美元银币的地下室。', '...the basement where $150,000 in silver was buried.', '...the basement where $150,000 in silver was buried.', '…埋着15万美元银币的地下室。'],
+  ['theme', '中文例句：你们的家庭作业是就污染问题写一篇两页的作文。', '英文例句：Your homework is to write a two-page theme on pollution.', 'Your homework is to write a two-page theme on pollution.', '你们的家庭作业是就污染问题写一篇两页的作文。'],
+  ['litre', '一瓶一升装的葡萄酒', 'a litre bottle of wine', 'a litre bottle of wine', '一瓶一升装的葡萄酒'],
+  ['gesture', '萨拉用拳头做了个威胁的手势。', 'Sarah made a menacing gesture with her fist.', 'Sarah made a menacing gesture with her fist.', '萨拉用拳头做了个威胁的手势。'],
+  ['honourable', '长期而光荣的从政生涯', '长期而光荣的从政生涯', 'a long and honourable career in politics', '长期而光荣的从政生涯'],
+  ['else', '中文例句：我还有其他事情要谈一谈。', '英文例句：There’s something else I’d like to talk about as well.', 'There’s something else I’d like to talk about as well.', '我还有其他事情要谈一谈。'],
+]
+
+/** 组合键保留原文所在的语言栏，无需猜测自定义词本的语言方向。 */
+function sentenceKey(word: string, en: string, zh: string): string {
+  return JSON.stringify([word, en, zh])
+}
+
+/** 同一修正规则供内置构建和原始格式手动导入共用。 */
+const sentences = new Map(repairs.map(([word, sourceEn, sourceZh, en, zh]) => [
+  sentenceKey(word, sourceEn, sourceZh), { en, zh },
+]))
+
+/** 未知的残缺记录仍由导入器按原行号报告。 */
+export function repairSentence(word: string, en: string, zh: string): Pair | undefined {
+  return sentences.get(sentenceKey(word, en, zh))
+}

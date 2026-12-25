@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { BookOpen, FileUp, X } from 'lucide-vue-next'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
 import { parseBook } from '../importer'
-import sampleUrl from '../assets/example-book.json?url&no-inline'
+import BookPicker from './BookPicker.vue'
+import { books, type BookInfo } from './books'
 import type { Task, TaskForm, Word } from '../model'
 
 const props = defineProps<{
@@ -12,8 +13,8 @@ const props = defineProps<{
   busy: boolean
   /** 由调用方提供持久化失败的反馈。 */
   error: string
-  /** 从首页的示例词本入口新建时，打开即加载内置词本。 */
-  sample?: boolean
+  /** 首页可直接进入内置词库选择页。 */
+  pickBook?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -32,11 +33,19 @@ const draft = reactive<TaskForm>({
   random: props.task?.random ?? false,
   spelling: props.task?.spelling ?? false,
 })
+/** 标记用户主动编辑过的名称，读取失败时也保留该状态。 */
+let nameEdited = false
 
 /** 原生弹窗负责焦点、遮罩以及 Escape 行为。 */
 const dialog = ref<HTMLDialogElement | null>(null)
 /** 文件选择按钮打开实际的文件输入。 */
 const fileInput = ref<HTMLInputElement | null>(null)
+/** 选书页与表单共用原生弹窗，切换页面时保留草稿。 */
+const picking = ref(Boolean(!props.task && props.pickBook && books.length))
+/** 返回表单时把键盘焦点交还选书按钮。 */
+const pickerButton = ref<HTMLButtonElement>()
+/** 关闭弹窗时取消仍在进行的词本加载。 */
+const controller = new AbortController()
 /** 词本名与词条同时由解析结果更新。 */
 const imported = shallowRef<{
   /** 用于显示和保存的书名。 */
@@ -53,20 +62,33 @@ const canSave = computed(() => Boolean(draft.name.trim() && (props.task || impor
 
 onMounted(() => {
   dialog.value?.showModal()
-  if (!props.task && props.sample) void loadExample()
 })
-onBeforeUnmount(() => dialog.value?.close())
+onBeforeUnmount(() => {
+  controller.abort()
+  dialog.value?.close()
+})
 
-/** 读取外部词本并复用导入器校验，成功后才更新词本信息。 */
-async function loadBook(name: string, read: () => Promise<string>) {
+/** 选书或按 Escape 返回表单，取消选择时保留原词本。 */
+function backToForm() {
+  picking.value = false
+  void nextTick(() => pickerButton.value?.focus())
+}
+
+/** 手动导入与内置选择共用状态，换书时仅更新自动填写的任务名。 */
+async function loadBook(name: string, read: () => Promise<Word[]>) {
   reading.value = true
   imported.value = null
   importError.value = ''
 
   try {
-    const words = parseBook(await read())
+    const words = await read()
+    if (controller.signal.aborted) return
     imported.value = { name, words }
-    if (!draft.name.trim()) draft.name = name
+    // 清空名称表示恢复自动命名，成功读取后继续跟随所选词本。
+    if (!nameEdited || !draft.name.trim()) {
+      draft.name = name
+      nameEdited = false
+    }
   } catch (error) {
     importError.value = error instanceof Error ? error.message : '无法读取词本'
   } finally {
@@ -79,21 +101,30 @@ async function selectFile(event: Event) {
   const input = event.currentTarget as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (file) await loadBook(file.name.replace(/\.jsonl?$/i, '').trim() || file.name, () => file.text())
+  if (file) await loadBook(file.name.replace(/\.jsonl?$/i, '').trim() || file.name, async () => {
+    const text = await file.text()
+    controller.signal.throwIfAborted()
+    return parseBook(text)
+  })
 }
 
-/** 按需加载示例词本，与导入本地文件共用校验。 */
-async function loadExample() {
-  await loadBook('英语示例词本', async () => {
-    const response = await fetch(sampleUrl)
+/** 内置文件已经在构建时校验和合并，选中后只读取该书。 */
+function selectBook(book: BookInfo) {
+  backToForm()
+  void loadBook(book.title, async () => {
+    const response = await fetch(`/books/${book.id}.json`, { signal: controller.signal })
     if (!response.ok) throw new Error('无法读取内置词本')
-    return response.text()
+    /** 同一构建生成的目录和正文应当具有相同的有效词数。 */
+    const words: Word[] = await response.json()
+    if (!Array.isArray(words) || words.length !== book.count) throw new Error('内置词本与目录不一致')
+    return words
   })
 }
 
 /** 保存期间保留窗口，避免关闭后丢失失败信息。 */
 function requestClose() {
-  if (!props.busy) emit('close')
+  if (picking.value) backToForm()
+  else if (!props.busy) emit('close')
 }
 
 /** 提交归一化的任务名称和对应模式的词本数据。 */
@@ -107,7 +138,8 @@ function submit() {
 
 <template>
   <dialog ref="dialog" class="task-dialog" aria-labelledby="task-editor-title" @cancel.prevent="requestClose">
-    <form class="task-form" @submit.prevent="submit">
+    <BookPicker v-if="picking" @back="backToForm" @select="selectBook" />
+    <form v-else class="task-form" @submit.prevent="submit">
       <header class="task-header">
         <h2 id="task-editor-title">{{ task ? '编辑任务' : '新建任务' }}</h2>
         <button class="icon-btn" type="button" aria-label="关闭" :disabled="busy" @click="requestClose">
@@ -118,7 +150,7 @@ function submit() {
       <fieldset class="task-fields" :disabled="busy">
         <label class="task-field">
           <span>任务名称</span>
-          <input v-model="draft.name" type="text" placeholder="输入任务名称" required autofocus />
+          <input v-model="draft.name" type="text" placeholder="输入任务名称" required autofocus @input="nameEdited = true" />
         </label>
 
         <section class="book-panel" aria-labelledby="task-book-title">
@@ -130,7 +162,8 @@ function submit() {
               <button class="secondary" type="button" :disabled="reading" @click="fileInput?.click()">
                 <FileUp :size="16" aria-hidden="true" /> 选择文件
               </button>
-              <button class="secondary" type="button" :disabled="reading" @click="loadExample">加载示例词本</button>
+              <button v-if="books.length" ref="pickerButton" class="secondary" type="button"
+                :disabled="reading" @click="picking = true">选择内置词库</button>
             </div>
             <p v-if="reading" class="book-detail" role="status">正在读取词本…</p>
             <div v-else-if="imported" class="book-summary" role="status">
@@ -269,6 +302,7 @@ function submit() {
 }
 
 .book-actions { flex-wrap: wrap; }
+.book-actions .secondary { padding-inline: 0.75rem; }
 .book-name, .book-detail { margin: 0; overflow-wrap: anywhere; }
 .book-name { font-weight: 600; }
 .book-summary { display: grid; gap: 0.125rem; }

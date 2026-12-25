@@ -3,9 +3,10 @@ import { computed } from 'vue'
 import { ArrowRight, BookOpen, CalendarClock, ChevronDown, FileJson, LibraryBig, Plus, RotateCcw } from 'lucide-vue-next'
 import { useLibrary } from './store'
 import { resumeSession } from './engine'
+import { books } from './tasks/books'
 
 /** 由外壳负责弹窗，所有创建入口使用同一个编辑器。 */
-const emit = defineEmits<{ create: [sample?: boolean] }>()
+const emit = defineEmits<{ create: [pickBook?: boolean] }>()
 /** 读取活动任务和已提交的学习进度。 */
 const library = useLibrary()
 /** 每次恢复排除在其他任务中标熟的单词。 */
@@ -70,6 +71,10 @@ function changeTask(event: Event) {
         <p>已完成 <b>{{ library.counts.total - library.counts.remaining }}</b> / {{ library.counts.total }} 词</p>
         <progress :max="library.counts.total" :value="library.counts.total - library.counts.remaining" />
         <small>已学 {{ library.counts.learned }}　熟词 {{ library.counts.known }}　每组 {{ library.data.task.batch }} 词</small>
+        <button class="secondary dashboard-create" type="button" :disabled="library.busy"
+          @click="emit('create', books.length > 0)">
+          <Plus :size="16" aria-hidden="true" />{{ books.length ? '选择内置词库' : '创建学习任务' }}
+        </button>
       </div>
     </section>
     <div class="action-grid">
@@ -122,9 +127,9 @@ function changeTask(event: Event) {
     </section>
     <section class="card book-info">
       <h2>选择词本</h2>
-      <button class="row book-option" @click="emit('create', true)">
+      <button v-if="books.length" class="row book-option" @click="emit('create', true)">
         <span class="tile"><LibraryBig /></span>
-        <span><b>英语示例词本</b><small>内置词本 · 可直接开始</small></span><ArrowRight class="arrow"/>
+        <span><b>选择内置词库</b><small>{{ books.length }} 本词书 · 离线可用</small></span><ArrowRight class="arrow"/>
       </button>
       <button class="row book-option" @click="emit('create')">
         <span class="tile"><FileJson /></span>
@@ -133,3 +138,7 @@ function changeTask(event: Event) {
     </section>
   </div>
 </template>
+
+<style scoped>
+.dashboard-create { margin-top: 12px; }
+</style>
