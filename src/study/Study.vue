@@ -5,7 +5,7 @@ import {
   Eye, Lightbulb, RotateCcw, Star, Volume2, X,
 } from 'lucide-vue-next'
 import type { Grade, Session, Stage, TaskData } from '../model'
-import { preload, speak, stopSpeech } from '../speech'
+import { preload, speak, speechError, stopSpeech } from '../speech'
 
 const props = defineProps<{
   /** 提供当前任务的单词及详情。 */
@@ -102,8 +102,8 @@ const sentenceIndex = ref(0)
 const showTranslation = ref(true)
 /** 当前例句，允许原词条没有例句。 */
 const sentence = computed(() => word.value?.sentences[sentenceIndex.value])
-/** 手动播放失败时就地给出重试提示。 */
-const audioError = ref(false)
+/** 手动播放失败时就地显示具体原因，切题或重新播放时清空。 */
+const audioError = ref('')
 /** 完成和标熟都会从后续练习中移除单词，合计为已处理数。 */
 const processed = computed(() => props.session.finished + props.session.marked)
 /** 进度按单词结算，仍在回练中的单词保持未完成。 */
@@ -161,11 +161,11 @@ async function play(kind: 'word' | 'sentence', automatic = false) {
   /** 本次请求只发送所选单词或例句的英文。 */
   const text = kind === 'word' ? word.value?.word : sentence.value?.en
   if (!text) return
-  audioError.value = false
+  audioError.value = ''
   try {
     await speak(text, kind, automatic)
-  } catch {
-    if (!automatic && id === questionId.value) audioError.value = true
+  } catch (reason) {
+    if (!automatic && id === questionId.value) audioError.value = speechError(reason).message
   }
 }
 
@@ -250,7 +250,7 @@ watch(questionId, () => {
   spelling.value = props.session.draft
   sentenceIndex.value = 0
   showTranslation.value = true
-  audioError.value = false
+  audioError.value = ''
 }, { flush: 'sync' })
 
 watch(questionId, () => {
@@ -443,7 +443,7 @@ onBeforeUnmount(() => {
         </template>
       </template>
 
-      <p v-if="audioError" class="error audio-error" role="status">播放失败，请重试。</p>
+      <p v-if="audioError" class="error audio-error" role="alert">{{ audioError }}</p>
 
       <div v-if="session.revealed && (sentence || word.phrases.length || word.mnemonic || word.definition)" class="details">
         <section v-if="sentence" aria-label="例句">

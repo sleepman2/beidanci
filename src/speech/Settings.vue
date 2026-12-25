@@ -6,8 +6,6 @@ import { previewSpeech, speechError, speechSettingsChanged, stopSpeech } from '.
 
 /** 后端返回的语音设置，不包含密钥。 */
 interface Preferences {
-  /** 是否在学习页面启用语音服务。 */
-  enabled: boolean
   /** 用户配置的兼容服务地址。 */
   baseUrl: string
   /** 用于学习发音的音色 ID。 */
@@ -35,7 +33,6 @@ const presets = new Map([
 
 /** 保存前的表单副本，首次打开由后端设置覆盖。 */
 const form = ref<Preferences>({
-  enabled: false,
   baseUrl: '',
   voice: 'en-US-AvaNeural',
   wordSpeed: 0.9,
@@ -167,11 +164,6 @@ onBeforeUnmount(() => {
 <template>
   <form class="speech-settings" @submit.prevent="save">
     <fieldset :disabled="!loaded || task !== null">
-      <label class="check master">
-        <input v-model="form.enabled" type="checkbox" />
-        <span>启用 Edge TTS</span>
-      </label>
-
       <label class="field">
         <span>服务地址</span>
         <input
@@ -298,8 +290,6 @@ input[type='checkbox'], input[type='range'] { accent-color: var(--accent); }
   width: fit-content;
   gap: 0.45rem;
 }
-
-.master { font-weight: 650; }
 
 .voice-row, .options, .actions {
   display: flex;

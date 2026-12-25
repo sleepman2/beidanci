@@ -29,7 +29,7 @@ let playbackId = 0
 /** 释放当前播放器，并结束等待它的调用。 */
 let finishPlayback: (() => void) | undefined
 
-/** 统一 Tauri 与播放器的错误，给调用者安全的中文消息。 */
+/** 统一 Tauri 与播放器的错误，保留后端返回的中文原因并兜底未知错误。 */
 export function speechError(error: unknown): Error {
   const message = error instanceof Error ? error.message : error
   return new Error(typeof message === 'string' && /[\u3400-\u9fff]/.test(message)

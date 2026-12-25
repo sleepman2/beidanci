@@ -22,8 +22,8 @@ const MAX_CHARACTERS: usize = 2_000;
 /// 只保留近期写入的有限条语音，控制本地缓存占用。
 const CACHE_ENTRIES: u32 = 64;
 
-/// 没有地址时引导用户配置服务。
-const MISSING_ENDPOINT: &str = "请先在语音设置中填写 Edge TTS 服务地址。";
+/// 没有地址时明确提示发音服务尚未配置。
+const MISSING_ENDPOINT: &str = "发音服务未配置，请先在发音设置中填写服务地址。";
 
 /// 学习页面发音场景，分别读取设置中的速度与自动播放选项。
 #[derive(Deserialize)]
@@ -36,23 +36,20 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// 根据启用状态和发音场景确定请求语速，静默跳过时返回空值。
+    /// 根据发音场景确定请求语速，未开启对应自动播放时返回空值。
     fn speed(
         &self,
         preferences: &settings::Preferences,
         automatic: bool,
-    ) -> Result<Option<f64>, String> {
+    ) -> Option<f64> {
         let (autoplay, speed) = match self {
             Self::Word => (preferences.auto_word, preferences.word_speed),
             Self::Sentence => (preferences.auto_sentence, preferences.sentence_speed),
         };
-        if automatic && !(preferences.enabled && autoplay) {
-            return Ok(None);
+        if automatic && !autoplay {
+            return None;
         }
-        if !preferences.enabled {
-            return Err("请先在语音设置中启用 Edge TTS。".into());
-        }
-        Ok(Some(speed))
+        Some(speed)
     }
 }
 
@@ -122,7 +119,7 @@ pub async fn synthesize(
         let connection = connection(&db)?;
         let saved = settings::load(&connection)?;
         let preferences = &saved.preferences;
-        let Some(speed) = kind.speed(preferences, automatic)? else {
+        let Some(speed) = kind.speed(preferences, automatic) else {
             return Ok(Response::new(Vec::<u8>::new()));
         };
         if text.is_empty() || text.chars().count() > MAX_CHARACTERS {

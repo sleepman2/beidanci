@@ -34,22 +34,51 @@ fn accepts_supported_service_addresses() {
     }
 }
 
-/// 默认关闭，启用后单词与例句分别使用自己的速度和自动开关。
+/// 单词和例句分别使用自己的速度和自动开关，手动播放不依赖自动播放。
 #[test]
-fn respects_global_and_per_kind_playback_switches() {
+fn respects_per_kind_playback_switches() {
     let mut preferences = settings::Preferences::default();
     assert!(preferences.base_url.is_empty());
     assert_eq!(preferences.voice, "en-US-AvaNeural");
-    assert!(Kind::Word.speed(&preferences, false).is_err());
-    assert_eq!(Kind::Word.speed(&preferences, true).unwrap(), None);
-    preferences.enabled = true;
+    assert_eq!(Kind::Word.speed(&preferences, false), Some(0.9));
+    assert_eq!(Kind::Word.speed(&preferences, true), None);
     preferences.auto_word = true;
-    assert_eq!(Kind::Word.speed(&preferences, true).unwrap(), Some(0.9));
-    assert_eq!(Kind::Sentence.speed(&preferences, true).unwrap(), None);
-    assert_eq!(
-        Kind::Sentence.speed(&preferences, false).unwrap(),
-        Some(1.0)
-    );
+    assert_eq!(Kind::Word.speed(&preferences, true), Some(0.9));
+    assert_eq!(Kind::Sentence.speed(&preferences, true), None);
+    assert_eq!(Kind::Sentence.speed(&preferences, false), Some(1.0));
+}
+
+/// 旧版关闭总开关的数据仍可直接发音，再次保存时继续满足旧表的非空列约束。
+#[test]
+fn ignores_legacy_disabled_flag_and_saves_enabled_for_old_schema() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    settings::load(&connection).unwrap();
+    connection
+        .execute(
+            "INSERT INTO speech_settings (id, enabled, base_url, voice, word_speed,
+                sentence_speed, auto_word, auto_sentence, credential_slot)
+                VALUES (1, 0, 'http://example.test/v1/audio/speech', 'en-US-AvaNeural', 0.9, 1.0, 0, 0, NULL)",
+            [],
+        )
+        .unwrap();
+    let saved = settings::load(&connection).unwrap();
+    assert_eq!(Kind::Word.speed(&saved.preferences, false), Some(0.9));
+    assert_eq!(Kind::Sentence.speed(&saved.preferences, true), None);
+    let draft: Draft = serde_json::from_value(serde_json::json!({
+        "baseUrl": "http://example.test/v1/audio/speech", "voice": "en-US-AvaNeural",
+        "wordSpeed": 0.9, "sentenceSpeed": 1.0, "autoWord": false, "autoSentence": false,
+        "key": null, "clearKey": false
+    }))
+    .unwrap();
+    settings::save(&mut connection, draft).unwrap();
+    let enabled: bool = connection
+        .query_row("SELECT enabled FROM speech_settings WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(enabled);
+    let view = serde_json::to_value(settings::load(&connection).unwrap().view()).unwrap();
+    assert!(view.get("enabled").is_none());
 }
 
 /// 同一规范化端点可继续使用凭据，更换协议、主机和路径时必须切断关联。
@@ -57,7 +86,7 @@ fn respects_global_and_per_kind_playback_switches() {
 fn binds_credentials_to_exact_normalized_endpoint() {
     let mut connection = Connection::open_in_memory().unwrap();
     let mut draft: Draft = serde_json::from_value(serde_json::json!({
-        "enabled": true, "baseUrl": "http://example.test:5050/v1", "voice": "en-GB-SoniaNeural",
+        "baseUrl": "http://example.test:5050/v1", "voice": "en-GB-SoniaNeural",
         "wordSpeed": 0.9, "sentenceSpeed": 1.0, "autoWord": true, "autoSentence": false,
         "key": null, "clearKey": false
     }))
@@ -86,7 +115,7 @@ fn binds_credentials_to_exact_normalized_endpoint() {
     }
     let view = serde_json::to_value(saved.view()).unwrap();
     assert_eq!(view["hasKey"], true);
-    assert_eq!(view["enabled"], true);
+    assert!(view.get("enabled").is_none());
     assert_eq!(view["voice"], "en-GB-SoniaNeural");
     assert_eq!(view["wordSpeed"], 0.9);
     assert!(view.get("key").is_none());
@@ -94,7 +123,7 @@ fn binds_credentials_to_exact_normalized_endpoint() {
 
     // 使用没有关联槽位的表单校验假密钥，测试不访问凭据管理器。
     draft = serde_json::from_value(serde_json::json!({
-        "enabled": true, "baseUrl": "http://example.test", "voice": "en-US-AvaNeural",
+        "baseUrl": "http://example.test", "voice": "en-US-AvaNeural",
         "wordSpeed": 0.9, "sentenceSpeed": 1.0, "autoWord": true, "autoSentence": false,
         "key": "FAKE\nSECRET", "clearKey": false
     }))

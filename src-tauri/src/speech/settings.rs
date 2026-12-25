@@ -13,8 +13,6 @@ pub(super) const DATABASE_ERROR: &str = "无法读写语音设置数据库。";
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
-    /// 学习页面是否允许通过语音服务发音。
-    pub(super) enabled: bool,
     /// 服务的规范化合成端点，初始为空。
     pub(super) base_url: String,
     /// 学习时使用的英语音色 ID。
@@ -30,10 +28,9 @@ pub struct Preferences {
 }
 
 impl Default for Preferences {
-    /// 未配置时保留音色预设，由用户主动启用自动发音。
+    /// 未配置时保留音色预设，由用户主动开启自动发音。
     fn default() -> Self {
         Self {
-            enabled: false,
             base_url: String::new(),
             voice: DEFAULT_VOICE.into(),
             word_speed: 0.9,
@@ -97,12 +94,9 @@ impl Saved {
 }
 
 impl Draft {
-    /// 校验并规范化表单，空服务地址只允许用于保存无密钥偏好。
+    /// 校验并规范化表单，空服务地址表示尚未配置，允许保存其他发音偏好。
     pub(super) fn validate(&mut self) -> Result<Option<Url>, String> {
         let endpoint = normalize_endpoint(&self.preferences.base_url)?;
-        if self.preferences.enabled && endpoint.is_none() {
-            return Err(super::MISSING_ENDPOINT.into());
-        }
         if !valid_voice(&self.preferences.voice) {
             return Err("请选择有效的英语音色。".into());
         }
@@ -175,7 +169,7 @@ pub(super) fn validate_key(key: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 首次调用时建表，未保存设置时返回默认值。
+/// 首次调用时建表，未保存设置时返回默认值；旧库的 enabled 列仅保留用于兼容。
 pub(super) fn load(connection: &Connection) -> Result<Saved, String> {
     connection
         .execute_batch(
@@ -194,21 +188,20 @@ pub(super) fn load(connection: &Connection) -> Result<Saved, String> {
         .map_err(|_| DATABASE_ERROR)?;
     connection
         .query_row(
-            "SELECT enabled, base_url, voice, word_speed, sentence_speed, auto_word,
+            "SELECT base_url, voice, word_speed, sentence_speed, auto_word,
                 auto_sentence, credential_slot FROM speech_settings WHERE id = 1",
             [],
             |row| {
                 Ok(Saved {
                     preferences: Preferences {
-                        enabled: row.get(0)?,
-                        base_url: row.get(1)?,
-                        voice: row.get(2)?,
-                        word_speed: row.get(3)?,
-                        sentence_speed: row.get(4)?,
-                        auto_word: row.get(5)?,
-                        auto_sentence: row.get(6)?,
+                        base_url: row.get(0)?,
+                        voice: row.get(1)?,
+                        word_speed: row.get(2)?,
+                        sentence_speed: row.get(3)?,
+                        auto_word: row.get(4)?,
+                        auto_sentence: row.get(5)?,
                     },
-                    credential_slot: row.get(7)?,
+                    credential_slot: row.get(6)?,
                 })
             },
         )
@@ -265,10 +258,11 @@ pub(super) fn save(connection: &mut Connection, mut draft: Draft) -> Result<Sett
         None
     };
     let preferences = draft.preferences;
+    // 旧数据库的 enabled 列有非空约束；总开关已移除，保存时始终写入启用状态以兼容旧表。
     transaction.execute(
         "INSERT OR REPLACE INTO speech_settings (id, enabled, base_url, voice, word_speed,
-            sentence_speed, auto_word, auto_sentence, credential_slot) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![preferences.enabled, preferences.base_url, preferences.voice, preferences.word_speed,
+            sentence_speed, auto_word, auto_sentence, credential_slot) VALUES (1, 1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![preferences.base_url, preferences.voice, preferences.word_speed,
             preferences.sentence_speed, preferences.auto_word, preferences.auto_sentence, slot],
     ).map_err(|_| DATABASE_ERROR)?;
     if let Some((entry, key)) = &new_credential {
