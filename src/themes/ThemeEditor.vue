@@ -130,7 +130,7 @@ async function submit() {
 </script>
 
 <template>
-  <dialog ref="dialog" class="theme-dialog" aria-labelledby="theme-editor-title" @cancel.prevent="requestClose">
+  <dialog ref="dialog" class="app-dialog theme-dialog" aria-labelledby="theme-editor-title" @cancel.prevent="requestClose">
     <form class="theme-form" novalidate @submit.prevent="submit">
       <header class="editor-head">
         <h2 id="theme-editor-title">{{ title }}</h2>
@@ -207,18 +207,8 @@ async function submit() {
 <style scoped>
 .theme-dialog {
   inline-size: min(48rem, calc(100% - 2rem));
-  max-block-size: calc(100% - 2rem);
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 1rem;
-  background: var(--paper);
-  color: var(--ink);
-  box-shadow: 0 1.25rem 4rem rgb(15 38 31 / 16%);
-}
-
-.theme-dialog::backdrop {
-  background: rgb(0 0 0 / 42%);
 }
 
 .theme-form {

@@ -276,7 +276,7 @@ async function deleteTheme() {
 
     <ThemeEditor v-if="editor" v-bind="editor" @close="editor = undefined" />
 
-    <dialog ref="deleteDialog" class="delete-dialog" aria-labelledby="delete-theme-title"
+    <dialog ref="deleteDialog" class="app-dialog delete-dialog" aria-labelledby="delete-theme-title"
       aria-describedby="delete-theme-description" @cancel.prevent="cancelDelete">
       <form @submit.prevent="deleteTheme">
         <h2 id="delete-theme-title">删除主题</h2>
@@ -471,14 +471,6 @@ async function deleteTheme() {
   block-size: 2rem;
 }
 
-.theme-menu,
-.delete-dialog {
-  border: 1px solid var(--line);
-  background: var(--paper);
-  color: var(--ink);
-  box-shadow: 0 0.75rem 2rem rgb(15 38 31 / 16%);
-}
-
 .theme-menu {
   position: fixed;
   inset: auto;
@@ -487,7 +479,15 @@ async function deleteTheme() {
   margin: 0;
   padding: 0.25rem;
   overflow: auto;
+  border: 1px solid var(--line);
   border-radius: 0.65rem;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.theme-menu,
+.delete-dialog {
+  box-shadow: 0 0.75rem 2rem var(--shadow-color);
 }
 
 .theme-menu button {
@@ -510,24 +510,9 @@ async function deleteTheme() {
   outline-offset: -2px;
 }
 
-.delete-action,
-.delete-action:enabled:hover {
-  color: var(--error);
-}
-
-.secondary.delete-action:enabled:hover {
-  background: var(--error-bg);
-}
-
 .delete-dialog {
   inline-size: min(26rem, calc(100% - 2rem));
-  max-block-size: calc(100% - 2rem);
   padding: 1.25rem;
-  border-radius: 1rem;
-}
-
-.delete-dialog::backdrop {
-  background: rgb(0 0 0 / 42%);
 }
 
 .delete-dialog form {

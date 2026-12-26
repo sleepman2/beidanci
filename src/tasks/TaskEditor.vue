@@ -137,7 +137,7 @@ function submit() {
 </script>
 
 <template>
-  <dialog ref="dialog" class="task-dialog" aria-labelledby="task-editor-title" @cancel.prevent="requestClose">
+  <dialog ref="dialog" class="app-dialog task-dialog" aria-labelledby="task-editor-title" @cancel.prevent="requestClose">
     <BookPicker v-if="picking" @back="backToForm" @select="selectBook" />
     <form v-else class="task-form" @submit.prevent="submit">
       <header class="task-header">
@@ -211,19 +211,8 @@ function submit() {
 
 <style scoped>
 .task-dialog {
-  box-sizing: border-box;
   inline-size: min(32rem, calc(100% - 2rem));
-  max-block-size: calc(100% - 2rem);
   padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 1rem;
-  background: var(--paper);
-  color: var(--ink);
-  box-shadow: 0 1.25rem 4rem rgb(15 38 31 / 16%);
-}
-
-.task-dialog::backdrop {
-  background: rgb(0 0 0 / 42%);
 }
 
 .task-form {

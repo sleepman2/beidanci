@@ -306,10 +306,8 @@ button {
   cursor: pointer;
 }
 
-button:hover:not(:disabled) { background: var(--soft); }
-button:disabled { opacity: 0.55; cursor: default; }
+button:hover:not(.primary, :disabled) { background: var(--soft); }
 button.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
-button.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(0.9); }
 
 .speech-settings > .actions, .feedback { margin: 0.65rem 0 0; }
 .feedback { color: var(--muted); }

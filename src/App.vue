@@ -228,7 +228,7 @@ async function confirmDelete() {
               <div v-if="removing?.id === task.id" class="delete-box">
                 <p>删除「{{ task.name }}」及其学习进度、复习计划和答题记录？</p>
                 <button class="secondary" :disabled="library.busy" @click="removing = undefined">取消</button>
-                <button class="primary danger" :disabled="library.busy" @click="confirmDelete">确认删除</button>
+                <button class="secondary delete-action" :disabled="library.busy" @click="confirmDelete">确认删除</button>
               </div>
             </article>
           </template>

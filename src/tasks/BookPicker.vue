@@ -65,8 +65,6 @@ watch([category, query], () => list.value?.scrollTo(0, 0))
 header { margin-left: -0.4rem; gap: 0.375rem; }
 h2 { flex: 1; font-size: 1.125rem; }
 .search { box-sizing: border-box; width: 100%; background: var(--canvas); }
-.search:focus-within { border-color: var(--accent); }
-.search input:focus { outline: none; }
 .filters { display: flex; flex-wrap: wrap; gap: 0.375rem; }
 .filters button {
   border-radius: 0.5rem;

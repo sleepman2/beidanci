@@ -1,4 +1,11 @@
 :root {
+  /* 弹窗遮罩与浮层阴影使用中性色，避免给主题染色。 */
+  --backdrop: rgb(0 0 0 / 42%);
+  --shadow-color: rgb(0 0 0 / 16%);
+  /* 普通按钮的禁用透明度。 */
+  --disabled-opacity: .62;
+  /* 首页插画上的进度条轨道按实际明暗模式调整透明度。 */
+  --hero-progress-track: #ffffffb5;
   font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   color-scheme: light;
   color: var(--ink);
@@ -10,6 +17,7 @@
 /* 原生表单控件和滚动条使用当前实际生效的明暗分组。 */
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --hero-progress-track: #ffffff35;
 }
 * { box-sizing: border-box; }
 body, h1, h2, p { margin: 0; }
@@ -23,8 +31,8 @@ button {
   cursor: pointer;
   transition: background-color .15s, border-color .15s, box-shadow .15s;
 }
-button:disabled { cursor: default; opacity: .62; }
-:focus-visible, .switcher:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
+button:disabled { cursor: default; opacity: var(--disabled-opacity); }
+:focus-visible, .switcher:focus-within, .search:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
 small { font-size: 13px; color: var(--muted); line-height: 1.6; }
 svg { flex-shrink: 0; }
 .primary, .secondary, .icon-btn, .tile, .brand span, .current {
@@ -37,10 +45,25 @@ svg { flex-shrink: 0; }
 }
 .primary, .secondary { min-height: 40px; padding: 8px 16px; font-weight: 600; font-size: 14px; }
 .primary { background: var(--accent); color: var(--on-accent); }
-.primary:enabled:hover { background: var(--accent-hover); }
+.primary:enabled:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .secondary { background: var(--paper); border: 1px solid var(--line); }
 .icon-btn { width: 35px; height: 35px; color: var(--muted); }
 .icon-btn.selected, .icon-btn:enabled:hover, .secondary:enabled:hover { background: var(--soft); color: var(--accent); }
+.delete-action { color: var(--error); }
+.secondary.delete-action:enabled:hover {
+  background: var(--error-bg);
+  border-color: var(--error);
+  color: var(--error);
+}
+.app-dialog {
+  max-block-size: calc(100% - 2rem);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 1.25rem 4rem var(--shadow-color);
+}
+.app-dialog::backdrop { background: var(--backdrop); }
 .row, .page-head, .page-title, .brand, nav button {
   display: flex;
   align-items: center;
@@ -126,9 +149,8 @@ main { min-width: 0; flex: 1; display: flex; flex-direction: column; --gutter: c
 .hero p b { font-size: 20px; color: var(--ink); }
 .hero small { display: block; color: var(--hero-text); }
 .hero progress { appearance: none; display: block; margin: 12px 0; height: 7px; width: min(290px, 90%); }
-.hero progress::-webkit-progress-bar { background: #ffffffb5; border-radius: 6px; }
+.hero progress::-webkit-progress-bar { background: var(--hero-progress-track); border-radius: 6px; }
 .hero progress::-webkit-progress-value { background: var(--accent); border-radius: 6px; }
-:root[data-theme="dark"] .hero progress::-webkit-progress-bar { background: #ffffff35; }
 .welcome .hero { min-height: clamp(225px, 26vw, 315px); }
 .welcome .primary { margin-top: 14px; min-height: 44px; }
 .card { min-width: 0; background: var(--paper); border: 1px solid var(--line); border-radius: 16px; padding: clamp(16px, 2vw, 26px); }
@@ -165,11 +187,12 @@ main { min-width: 0; flex: 1; display: flex; flex-direction: column; --gutter: c
 .current { margin-left: 10px; font-size: 12px; color: var(--accent); background: var(--soft); padding: 2px 8px; gap: 3px; }
 .delete-box { width: 100%; padding-top: 16px; overflow-wrap: anywhere; }
 .delete-box p { margin-bottom: 10px; }
-.danger { margin-left: 12px; background: #ab4237; color: #fff; }
-.primary.danger:enabled:hover { background: #8c332b; }
+.delete-box .delete-action { margin-inline-start: 12px; }
 .empty { text-align: center; color: var(--muted); padding: 48px 0; }
 .search { display: flex; align-items: center; gap: 6px; width: min(55%, 270px); border-radius: 10px; padding: 10px; background: var(--paper); border: 1px solid var(--line); }
+.search:focus-within { border-color: var(--accent); }
 .search input { width: 100%; border: 0; background: transparent; color: var(--ink); }
+.search input:focus { outline: none; }
 .known-list { padding-block: 3px; }
 .known-list .row { padding-block: 16px; overflow-wrap: anywhere; }
 .known-list b { font-size: 19px; }
