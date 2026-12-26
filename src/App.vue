@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, watchEffect } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch, watchEffect } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window'
 import {
-  BookOpen, Check, Expand, House, LibraryBig, Moon, Palette, PanelTopClose, Pencil, Pin, PinOff,
+  BookOpen, Check, Cloud, CloudAlert, CloudUpload, Expand, House, LibraryBig, LoaderCircle, Moon, Palette, PanelTopClose, Pencil, Pin, PinOff,
   Plus, Search, Settings2, Star, Sun, Trash2, X,
 } from 'lucide-vue-next'
 import Dashboard from './Dashboard.vue'
 import TaskEditor from './tasks/TaskEditor.vue'
 import Study from './study/Study.vue'
 import Settings from './speech/Settings.vue'
+import SyncSettings from './sync/Settings.vue'
+import { useSync, type Trigger } from './sync'
 import { setStudyVisible } from './speech'
 import ThemeSettings from './themes/Settings.vue'
 import { cssVariables, useAppearance } from './themes'
@@ -21,6 +23,7 @@ const navigation = [
   { name: '今日学习', icon: House },
   { name: '学习任务', icon: LibraryBig },
   { name: '熟词本', icon: Star },
+  { name: '数据同步', icon: Cloud },
   { name: '发音设置', icon: Settings2 },
   { name: '外观设置', icon: Palette },
 ] as const
@@ -44,6 +47,21 @@ watchEffect(() => {
 })
 /** 共享学习数据。 */
 const library = useLibrary()
+/** 原生窗口事件同样需要尚未提交的拼写。 */
+const study = ref<InstanceType<typeof Study>>()
+/** 同步状态在首页和设置页之间共享。 */
+const cloud = reactive(useSync(library, () => study.value?.currentDraft()))
+/** 原生对话框负责焦点、遮罩和 Escape。 */
+const syncDialog = ref<HTMLDialogElement>()
+watch(() => cloud.prompt, async question => {
+  await nextTick()
+  if (question) syncDialog.value?.showModal()
+  else syncDialog.value?.close()
+})
+/** 学习结束或打开同步设置时刷新待同步数，避免逐题查询。 */
+watch(() => [library.overview, library.session, page.value], () => {
+  if (!library.session && cloud.status?.configured && !cloud.busy) void cloud.refresh().catch(cloud.report)
+})
 /** 初次读取结束前避免闪现空任务引导。 */
 const ready = ref(false)
 /** 创建和编辑弹窗共用一个受控状态。 */
@@ -72,6 +90,10 @@ let normalSize: LogicalSize
 const desktop = getCurrentWindow()
 /** 托盘隐藏不一定触发网页可见性事件，直接监听桌面窗口的切换。 */
 const visibilityListener = desktop.listen<boolean>('study-visible', event => setStudyVisible(event.payload))
+/** 接管退出前先注册监听，避免用户请求退出时遗漏保存。 */
+const syncListener = desktop.listen<Trigger>('sync-trigger', event => {
+  void cloud.trigger(event.payload).catch(cloud.report)
+})
 
 /** 后台返回时刷新日期和复习到期数。 */
 function syncTime() {
@@ -89,6 +111,15 @@ watch(() => [library.now, library.counts.next], (_, __, onCleanup) => {
 /** 初始化本地任务，错误时保留重试入口。 */
 async function load() {
   ready.value = await library.init()
+  if (!ready.value) return
+  try {
+    await syncListener
+    await invoke('exit_ready')
+    await cloud.refresh()
+    await cloud.trigger('startup')
+  } catch (reason) {
+    cloud.report(reason)
+  }
 }
 
 onMounted(async () => {
@@ -102,6 +133,8 @@ onMounted(async () => {
   await desktop.show()
 })
 onUnmounted(() => {
+  cloud.dispose()
+  void syncListener.then(unlisten => unlisten())
   void visibilityListener.then(unlisten => unlisten())
   window.removeEventListener('focus', syncTime)
   stopWatchingTheme?.()
@@ -178,6 +211,15 @@ async function confirmDelete() {
         </div>
         <span v-else class="study-name">{{ library.data?.task.name }}</span>
         <div class="row">
+          <button v-if="page !== '数据同步' && (cloud.status?.configured || !library.session)"
+            class="icon-btn" :class="{ 'sync-error': cloud.failed }" :disabled="cloud.busy || library.busy"
+            :title="cloud.label" :aria-label="cloud.label"
+            @click="cloud.status?.configured ? cloud.sync() : page = '数据同步'">
+            <LoaderCircle v-if="cloud.busy" class="sync-spinner" :size="17"/>
+            <CloudAlert v-else-if="cloud.failed" :size="18"/>
+            <CloudUpload v-else-if="cloud.status?.pending" :size="18"/>
+            <Cloud v-else :size="18"/>
+          </button>
           <div v-if="page !== '外观设置'" class="mode-picker" role="group" aria-label="显示模式">
             <button v-for="option in displayModes" :key="option.label" type="button"
               :title="option.label + '模式'" :aria-label="option.label + '模式'"
@@ -204,7 +246,7 @@ async function confirmDelete() {
         {{ appearance.error }}
         <button class="icon-btn" title="关闭提示" @click="appearance.error = ''"><X :size="16"/></button>
       </div>
-      <Study v-if="library.session && library.data" :session="library.session" :data="library.data"
+      <Study v-if="library.session && library.data" ref="study" :session="library.session" :data="library.data"
         :compact="compact" :busy="library.busy" :can-undo="!!library.beforeMark"
         :has-next="(library.session.mode === 'learn' ? library.counts.remaining : library.counts.due) > 0"
         @answer="library.grade" @update="library.update" @mark="library.mark" @undo="library.undo"
@@ -215,7 +257,7 @@ async function confirmDelete() {
           <template v-else-if="page === '学习任务'">
             <div class="row section-head">
               <span>共 {{ library.overview.tasks.length }} 个任务</span>
-              <button class="primary" @click="edit()"><Plus :size="17"/>创建任务</button>
+              <button class="primary" :disabled="library.busy" @click="edit()"><Plus :size="17"/>创建任务</button>
             </div>
             <div v-if="!library.overview.tasks.length" class="empty">创建任务后，就能在这里管理词本和学习偏好。</div>
             <article v-for="task in library.overview.tasks" :key="task.id" class="card task-row row">
@@ -246,11 +288,42 @@ async function confirmDelete() {
             </section>
           </template>
           <section v-else-if="page === '发音设置'" class="card preferences"><Settings/></section>
+          <template v-else-if="page === '数据同步'">
+            <SyncSettings v-if="cloud.status" :state="cloud.status" :busy="cloud.busy || library.busy"
+              :message="cloud.message" :failed="cloud.failed" :history="cloud.status.history"
+              @save="(config, secret) => cloud.configure(config, secret, true)"
+              @test="(config, secret) => cloud.configure(config, secret, false)"
+              @sync="cloud.sync()" @restore="cloud.sync" @disconnect="cloud.disconnect" />
+            <div v-else-if="cloud.failed" class="notice row">{{ cloud.message }}
+              <button class="secondary" @click="load">重试</button>
+            </div>
+          </template>
           <ThemeSettings v-else/>
         </div>
       </div>
     </main>
     <TaskEditor v-if="editor" :task="editor.task" :pick-book="editor.pickBook" :busy="library.busy" :error="library.error"
       @save="save" @close="editor = undefined; library.error = ''" />
+    <dialog ref="syncDialog" class="app-dialog sync-dialog" aria-labelledby="sync-title"
+      @cancel.prevent="cloud.prompt?.answer('cancel')">
+      <template v-if="cloud.prompt">
+        <h2 id="sync-title">{{ cloud.prompt.title }}</h2>
+        <p>{{ cloud.prompt.detail }}</p>
+        <button v-for="(label, key, index) in cloud.prompt.options" :key="key"
+          :class="index === 0 ? 'primary' : 'secondary'" @click="cloud.prompt?.answer(key)">{{ label }}</button>
+      </template>
+    </dialog>
   </div>
 </template>
+
+<style scoped>
+.sync-error { color: var(--error); }
+.sync-spinner { animation: rotate 1s linear infinite; }
+@keyframes rotate { to { transform: rotate(360deg); } }
+.sync-dialog { width: min(400px, 90%); padding: 24px; }
+.sync-dialog p { margin: 16px 0; white-space: pre-line; overflow-wrap: anywhere; line-height: 1.7; }
+.sync-dialog button { width: 100%; margin-top: 8px; }
+@media (max-width: 570px) {
+  .page-title small { display: none; }
+}
+</style>

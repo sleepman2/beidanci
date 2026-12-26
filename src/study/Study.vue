@@ -95,6 +95,11 @@ const choiceCorrect = computed(() => props.session.chosen === word.value?.key)
 const spellingCorrect = computed(() => props.session.draft.trim().toLowerCase() === word.value?.key)
 /** 检查拼写或退出学习时写回草稿，避免逐键触发持久化。 */
 const spelling = ref(props.session.draft)
+/** 收起窗口或退出应用时，先把未检查的输入交给原有学习事务。 */
+function currentDraft() {
+  if (item.value?.stage === 'spell' && !props.session.revealed) return spelling.value
+}
+defineExpose({ currentDraft })
 /** 拼写输入用于切题时聚焦。 */
 const spellingInput = ref<HTMLInputElement>()
 /** 学习区是浮窗内的独立滚动容器。 */
@@ -192,11 +197,7 @@ function changeQuestion(action: 'mark' | 'undo') {
 function exit() {
   if (props.busy) return
   stopSpeech()
-  if (item.value?.stage === 'spell' && !props.session.revealed && spelling.value !== props.session.draft) {
-    emit('exit', spelling.value)
-  } else {
-    emit('exit')
-  }
+  emit('exit', currentDraft())
 }
 
 /** 处理学习快捷键，保留输入框、按钮和系统组合键的原生行为。 */
@@ -265,6 +266,8 @@ function handleKey(event: KeyboardEvent) {
   }
 }
 
+/** 同一题也可能从其他设备取回较新的拼写。 */
+watch(() => props.session.draft, value => { spelling.value = value })
 /** 同一个词进入新题型或回练时，同步取消播放并重置局部展示状态。 */
 watch(questionId, () => {
   stopSpeech()

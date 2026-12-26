@@ -2,6 +2,7 @@
 
 mod speech;
 mod storage;
+mod sync;
 
 use std::sync::Mutex;
 use tauri::{
@@ -17,6 +18,36 @@ pub struct Database(pub Mutex<rusqlite::Connection>);
 /// 记录本次运行是否成功占用快捷键，避免在冲突时显示错误提示。
 struct Hotkey(bool);
 
+/// 页面注册退出处理后再交给它保存草稿，启动早期仍允许用户直接退出。
+#[derive(Default)]
+struct ExitHandler(std::sync::atomic::AtomicBool);
+
+/// 监听器就绪后托盘退出先通知页面。
+#[tauri::command]
+fn exit_ready(handler: tauri::State<'_, ExitHandler>) {
+    handler.0.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// 已保存现场并完成同步，或用户决定带着待同步记录退出。
+#[tauri::command]
+fn finish_exit(app: AppHandle) {
+    app.exit(0);
+}
+
+/// 托盘退出遇到超时或冲突时展示选择框，避免再次触发恢复同步。
+#[tauri::command]
+fn show_sync_prompt(app: AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("main") {
+        window
+            .show()
+            .and_then(|_| window.unminimize())
+            .and_then(|_| window.set_focus())
+            .map_err(|e| e.to_string())?;
+        let _ = window.emit("study-visible", true);
+    }
+    Ok(())
+}
+
 /// 将快捷键注册结果传给窗口。
 #[tauri::command]
 fn hotkey_enabled(state: tauri::State<'_, Hotkey>) -> bool {
@@ -26,13 +57,18 @@ fn hotkey_enabled(state: tauri::State<'_, Hotkey>) -> bool {
 /// 让普通启动始终回到应用，仅在显式切换时收起可见窗口。
 fn activate(app: &AppHandle, toggle: bool) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("main") {
-        if toggle && window.is_visible()? && !window.is_minimized()? {
+        let hidden = !window.is_visible()?;
+        if toggle && !hidden && !window.is_minimized()? {
             window.hide()?;
+            window.emit("sync-trigger", "hide")?;
             return window.emit("study-visible", false);
         }
         window.show()?;
         window.unminimize()?;
         window.emit("study-visible", true)?;
+        if hidden {
+            window.emit("sync-trigger", "show")?;
+        }
         window.set_focus()?;
     }
     Ok(())
@@ -52,7 +88,15 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
             "show" => {
                 let _ = activate(app, false);
             }
-            "quit" => app.exit(0),
+            "quit" => {
+                let ready = app
+                    .state::<ExitHandler>()
+                    .0
+                    .load(std::sync::atomic::Ordering::Acquire);
+                if !ready || app.emit_to("main", "sync-trigger", "exit").is_err() {
+                    app.exit(0);
+                }
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -78,6 +122,8 @@ fn main() {
             let _ = activate(app, args.iter().any(|arg| arg == "--toggle"));
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(ExitHandler::default())
+        .manage(sync::Pending::default())
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -103,11 +149,21 @@ fn main() {
                 if window.hide().is_ok() {
                     api.prevent_close();
                     let _ = window.emit("study-visible", false);
+                    let _ = window.emit("sync-trigger", "hide");
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
             hotkey_enabled,
+            exit_ready,
+            finish_exit,
+            show_sync_prompt,
+            sync::sync_status,
+            sync::sync_configure,
+            sync::sync_disconnect,
+            sync::sync_prepare,
+            sync::sync_finish,
+            sync::sync_cancel,
             storage::appearance::dark_mode,
             storage::appearance::get_appearance,
             storage::appearance::save_appearance,

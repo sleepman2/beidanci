@@ -186,13 +186,42 @@ export const useLibrary = defineStore('library', () => {
     }))
   }
 
+  /** 返回首页和同步前共用草稿保存路径，已提交的内容无需再次写入。 */
+  async function saveDraft(draft?: string) {
+    const current = session.value
+    if (current && draft !== undefined && draft !== current.draft) {
+      await commit({ mode: current.mode, session: { ...current, draft } })
+    }
+  }
+
+  /** 合并期间串行处理学习写入。当前任务仍在时，恢复相应模式的最新断点。 */
+  function synchronize(draft: string | undefined, operation: () => Promise<boolean>) {
+    return run(async () => {
+      await saveDraft(draft)
+      const previous = data.value?.task.id
+      const previousVersion = data.value?.version
+      const undoMark = beforeMark.value
+      const target = mode.value
+      if (await operation()) {
+        await refresh()
+        const current = data.value
+        if (target && current && current.task.id === previous && current[target]) {
+          // 换题后选项需要依赖本机完整词本生成，远端标熟或推迟的题目应跳过。
+          const pending = resumeSession(current, current[target], mastered.value, Date.now())
+          data.value = { ...current, [target]: prepare(current, pending) }
+          // 其他任务更新不影响撤销。当前题面或标记已变化时，旧队列无法安全回放。
+          if (undoMark && current.version === previousVersion && pending === current[target] &&
+              mastered.value.has(undoMark.queue[0].key)) beforeMark.value = undoMark
+          mode.value = target
+        }
+      }
+    })
+  }
+
   /** 返回首页前保存还未检查的拼写输入。 */
   function leave(draft?: string) {
     return run(async () => {
-      const current = session.value!
-      if (draft !== undefined && draft !== current.draft) {
-        await commit({ mode: current.mode, session: { ...current, draft } })
-      }
+      await saveDraft(draft)
       mode.value = undefined
       beforeMark.value = undefined
     })
@@ -204,6 +233,6 @@ export const useLibrary = defineStore('library', () => {
     init: () => run(refresh),
     /** 切换时只请求新任务的快照。 */
     select: (id: number) => run(() => loadTask(id)),
-    saveTask, deleteTask, unmark, begin, update, grade, mark, undo, leave,
+    saveTask, deleteTask, unmark, begin, update, grade, mark, undo, leave, synchronize,
   }
 })

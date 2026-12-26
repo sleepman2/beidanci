@@ -17,12 +17,18 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-rusqlite = { version = "0.37", features = ["bundled"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
 keyring = { version = "3", features = ["windows-native"] }
 sha2 = "0.10"
-tokio = { version = "1", features = ["fs", "sync", "macros", "rt"] }
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+flate2 = "1"
+time = { version = "0.3", features = ["formatting", "macros"] }
+percent-encoding = "2"
+hmac = "0.12"
+tokio = { version = "1", features = ["fs", "sync", "macros", "rt", "process", "io-util", "time"] }
 
 [profile.dev]
 debug = 0

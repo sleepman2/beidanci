@@ -204,7 +204,11 @@ pub(super) fn validate_words(words: &[Value]) -> Result<()> {
 }
 
 /// 检查会话结构，允许学习引擎决定队列阶段与计数之间的业务规则。
-fn validate_session(session: &Value, mode: Mode, keys: &mut HashSet<String>) -> Result<()> {
+pub(super) fn validate_session(
+    session: &Value,
+    mode: Mode,
+    keys: &mut HashSet<String>,
+) -> Result<()> {
     if session["mode"].as_str() != Some(mode.as_str())
         || !["total", "finished", "marked"]
             .iter()
@@ -258,7 +262,7 @@ fn is_card_date(value: &Value) -> bool {
 }
 
 /// 检查调度器依赖的字段，确保首页与卡片引用相同的复习时间。
-fn validate_progress(progress: &Value) -> Result<()> {
+pub(super) fn validate_progress(progress: &Value) -> Result<()> {
     let card = &progress["card"];
     let counts = [
         "elapsed_days",

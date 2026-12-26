@@ -38,7 +38,7 @@ function getProgress(data: TaskData, key: string): Progress | undefined {
 }
 
 /** 清除只属于队首的界面状态，供换题和跳过共用。 */
-function clearQuestion(session: Session): Session {
+export function clearQuestion(session: Session): Session {
   return { ...session, revealed: false, hint: false, chosen: null, draft: '', options: [] }
 }
 
@@ -164,15 +164,18 @@ export function answer(data: TaskData, session: Session, grade: Grade, now: numb
   }
 
   if (complete) {
-    const scheduledAt = new Date(now)
-    const previous = getProgress(data, current.key)?.card ?? createEmptyCard<Card>(scheduledAt)
-    const { card } = scheduler.next(previous, scheduledAt, finalGrade)
-    const due = card.due.getTime()
-    // 卡和外层的日期统一使用毫秒，直接经过 IPC 和 JSON 读写。
-    outcome.progress = { due, card: { ...card, due, last_review: card.last_review?.getTime() ?? null } }
+    outcome.progress = schedule(getProgress(data, current.key), finalGrade, now)
   }
 
   return outcome
+}
+
+/** 本机结算与跨设备重放共用同一套 FSRS 参数和毫秒时间格式。 */
+export function schedule(progress: Progress | undefined, grade: Grade, now: number): Progress {
+  const at = new Date(now)
+  const { card } = scheduler.next(progress?.card ?? createEmptyCard<Card>(at), at, grade)
+  const due = card.due.getTime()
+  return { due, card: { ...card, due, last_review: card.last_review?.getTime() ?? null } }
 }
 
 /** 标熟时从本组移除当前词，调用方负责同时保存全局标记。 */

@@ -1,5 +1,6 @@
 pub mod appearance;
 mod input;
+pub mod sync;
 #[cfg(test)]
 mod tests;
 
@@ -8,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde_json::{json, Map, Value};
 use tauri::State;
+use uuid::Uuid;
 
 use self::input::{validate_mastered_key, validate_words, TaskForm, ValidatedStep};
 use crate::Database;
@@ -63,6 +65,11 @@ impl std::fmt::Display for Error {
 /// 初始化本地表和级联关系，每次打开数据库时调用。
 pub fn init(conn: &Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "foreign_keys", true)?;
+    let legacy = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS tasks (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -115,7 +122,8 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS mastered (
             word_key TEXT PRIMARY KEY NOT NULL
         );",
-    )
+    )?;
+    sync::init(conn, legacy)
 }
 
 /// 读取任务列表、活动任务、全局熟词及最近的练习日志。
@@ -245,8 +253,16 @@ fn create_task_in(conn: &mut Connection, form: Value, book: &str, words: &[Value
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
-        "INSERT INTO tasks (name, book, batch, random, spelling) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![form.name, book, form.batch, form.random, form.spelling],
+        "INSERT INTO tasks (uid, name, book, batch, random, spelling)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            Uuid::new_v4().to_string(),
+            form.name,
+            book,
+            form.batch,
+            form.random,
+            form.spelling
+        ],
     )?;
     let id = tx.last_insert_rowid();
     {
@@ -378,8 +394,13 @@ fn save_step_in(conn: &mut Connection, id: i64, version: i64, change: Value) -> 
     }
     if let Some(log) = change.log {
         tx.execute(
-            "INSERT INTO logs (task_id, at, data) VALUES (?1, ?2, ?3)",
-            params![id, log.at, serde_json::to_string(&log)?],
+            "INSERT INTO logs (task_id, uid, at, data) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                id,
+                Uuid::new_v4().to_string(),
+                log.at,
+                serde_json::to_string(&log)?
+            ],
         )?;
         if let Some(progress) = change.progress {
             tx.execute(

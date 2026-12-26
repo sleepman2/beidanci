@@ -88,6 +88,80 @@ fn completed(id: i64, key: &str, at: i64) -> Value {
     })
 }
 
+/// 跨库导入按稳定标识匹配，重映射日志的本机主键并保留不同模式的题面。
+#[test]
+fn sync_preserves_cards_queues_and_local_log_ids() {
+    let mut source = Connection::open_in_memory().unwrap();
+    let mut other = Connection::open_in_memory().unwrap();
+    init(&source).unwrap();
+    init(&other).unwrap();
+    let id = create_task_in(
+        &mut source,
+        form("晨读"),
+        "词本",
+        &[word("Apple"), word("Pear")],
+    )
+    .unwrap();
+    let mut answer = completed(id, "apple", now_ms());
+    answer["session"] = session("learn", "pear");
+    save_step_in(&mut source, id, 0, answer.clone()).unwrap();
+    let review = json!({"mode":"review", "session":session("review","apple")});
+    save_step_in(&mut source, id, 1, review.clone()).unwrap();
+    let original = sync::read(&mut source, "x").unwrap()["snapshot"].take();
+    let old = create_task_in(&mut other, form("旧任务"), "词本", &[word("Pear")]).unwrap();
+    delete_task_in(&other, old).unwrap();
+    for _ in 0..2 {
+        let revision = sync::read(&mut other, "x").unwrap()["revision"]
+            .as_i64()
+            .unwrap();
+        sync::apply(&mut other, "x", revision, original.clone(), "first").unwrap();
+        assert_eq!(sync::read(&mut other, "x").unwrap()["snapshot"], original);
+    }
+    let overview = overview_in(&mut other).unwrap();
+    let local = overview["activeId"].as_i64().unwrap();
+    assert_ne!(local, id);
+    assert_eq!(overview["logs"].as_array().unwrap().len(), 1);
+    assert_eq!(overview["logs"][0]["taskId"], local);
+    let data = open_task_in(&mut other, local).unwrap();
+    assert_eq!(data["learn"], answer["session"]);
+    assert_eq!(data["review"], review["session"]);
+    assert_eq!(data["progress"]["apple"], answer["progress"]);
+    assert_eq!(data["words"], json!([word("Apple"), word("Pear")]));
+
+    // 再次学习只追加新记录，随后恢复旧版本时一并回退日志、卡片和会话。
+    save_step_in(&mut source, id, 2, completed(id, "pear", now_ms())).unwrap();
+    let newer = sync::read(&mut source, "x").unwrap()["snapshot"].take();
+    let empty = json!({"tasks":[], "mastered":[], "active":null});
+    for snapshot in [newer, original, empty] {
+        let revision = sync::read(&mut other, "x").unwrap()["revision"]
+            .as_i64()
+            .unwrap();
+        sync::apply(&mut other, "x", revision, snapshot.clone(), "next").unwrap();
+        assert_eq!(sync::read(&mut other, "x").unwrap()["snapshot"], snapshot);
+    }
+    assert_eq!(overview_in(&mut other).unwrap()["logs"], json!([]));
+}
+
+/// 回退旧版时仍可写入不含 UUID 的历史格式，新版再次启动时一次性补齐。
+#[test]
+fn sync_accepts_writes_from_previous_versions() {
+    let db = TestDb::new("legacy-write");
+    let conn = db.connect();
+    conn.execute_batch("INSERT INTO tasks(name,book,batch,random,spelling)
+            VALUES ('旧任务','词本',10,0,1);
+        INSERT INTO logs(task_id, at, data)
+            VALUES (1,1,'{\"taskId\":1,\"key\":\"apple\",\"mode\":\"learn\",\"grade\":3,\"at\":1,\"complete\":true}');").unwrap();
+    conn.execute(
+        "INSERT INTO words(task_id,position,word_key,data) VALUES (1,0,'apple',?1)",
+        [word("Apple").to_string()],
+    )
+    .unwrap();
+    drop(conn);
+    let before = sync::read(&mut db.connect(), "x").unwrap();
+    sync::validate(&before["snapshot"]).unwrap();
+    assert_eq!(sync::read(&mut db.connect(), "x").unwrap(), before);
+}
+
 /// 旧库首次打开为日间，切换和重启后保留偏好与原有任务断点。
 #[test]
 fn remembers_display_mode_across_restarts() {
