@@ -218,7 +218,7 @@ async function submit() {
 }
 
 .theme-dialog::backdrop {
-  background: rgb(18 42 35 / 42%);
+  background: rgb(0 0 0 / 42%);
 }
 
 .theme-form {

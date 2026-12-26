@@ -223,7 +223,7 @@ function submit() {
 }
 
 .task-dialog::backdrop {
-  background: rgb(18 42 35 / 42%);
+  background: rgb(0 0 0 / 42%);
 }
 
 .task-form {
