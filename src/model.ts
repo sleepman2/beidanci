@@ -2,7 +2,7 @@ import type { CardInput } from 'ts-fsrs'
 
 /** 新词学习和到期复习各自维护一份队列。 */
 export type Mode = 'learn' | 'review'
-/** 依次表示遗忘、困难、记得、简单。 */
+/** 依次表示没想起、费力想起、顺利想起、轻松想起。 */
 export type Grade = 1 | 2 | 3 | 4
 /** 初识、正向回忆、反向回忆、拼写和复习。 */
 export type Stage = 'choice' | 'recall' | 'reverse' | 'spell' | 'review'

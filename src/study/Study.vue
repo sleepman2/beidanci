@@ -61,10 +61,10 @@ const grades: Array<{
   /** 显示在自评按钮上的标签。 */
   label: string
 }> = [
-  { value: 1, label: '忘了' },
-  { value: 2, label: '困难' },
-  { value: 3, label: '记得' },
-  { value: 4, label: '简单' },
+  { value: 1, label: '没想起' },
+  { value: 2, label: '费力想起' },
+  { value: 3, label: '顺利想起' },
+  { value: 4, label: '轻松想起' },
 ]
 
 /** 词表按契约中的唯一单词键索引，供题目和候选项共用。 */
@@ -776,6 +776,11 @@ kbd {
 .compact .option { min-height: 39px; padding-block: 5px; font-size: .9rem; }
 
 @media (max-width: 480px) {
+  /* 加长文案在窄屏改为两列，避免四个自评按钮挤出容器。 */
+  .grades {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .grade { flex: 1; gap: 4px; padding-inline: 5px; }
   .option { gap: 5px; padding-inline: 6px; }
 }
