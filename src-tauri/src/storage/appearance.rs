@@ -303,7 +303,7 @@ pub(super) fn dark_mode_in(conn: &mut Connection, dark: Option<bool>) -> Result<
     Ok(appearance.mode)
 }
 
-/// 读取外观并同步原生标题栏，供页面启动时恢复。
+/// 读取外观并同步桌面原生标题栏，供页面启动时恢复；移动端由页面自行应用主题。
 #[tauri::command]
 pub fn get_appearance(
     app: AppHandle,
@@ -311,12 +311,12 @@ pub fn get_appearance(
 ) -> std::result::Result<Appearance, String> {
     with_database(db, |conn| {
         let appearance = get_appearance_in(conn)?;
-        app.set_theme(appearance.mode.native_theme());
+        crate::platform::set_native_theme(&app, appearance.mode.native_theme());
         Ok(appearance)
     })
 }
 
-/// 草稿提交成功后再同步原生标题栏。
+/// 草稿提交成功后再同步桌面原生标题栏，移动端保留应用内主题。
 #[tauri::command]
 pub fn save_appearance(
     app: AppHandle,
@@ -326,12 +326,12 @@ pub fn save_appearance(
     with_database(db, |conn| {
         let mode = draft.mode;
         save_appearance_in(conn, draft)?;
-        app.set_theme(mode.native_theme());
+        crate::platform::set_native_theme(&app, mode.native_theme());
         Ok(())
     })
 }
 
-/// 兼容旧版布尔 IPC，继续同步原生标题栏。
+/// 兼容旧版布尔 IPC，桌面端继续同步原生标题栏，移动端只更新应用内主题。
 #[tauri::command]
 pub fn dark_mode(
     app: AppHandle,
@@ -340,7 +340,7 @@ pub fn dark_mode(
 ) -> std::result::Result<bool, String> {
     with_database(db, |conn| {
         let mode = dark_mode_in(conn, dark)?;
-        app.set_theme(mode.native_theme());
+        crate::platform::set_native_theme(&app, mode.native_theme());
         Ok(mode.legacy_dark())
     })
 }

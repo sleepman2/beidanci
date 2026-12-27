@@ -76,9 +76,9 @@ pub fn get_speech(db: State<'_, Database>) -> Result<SettingsView, String> {
     settings::load(&connection).map(settings::Saved::view)
 }
 
-/// 保存语音偏好，密钥由 Windows 凭据管理器处理。
+/// 保存语音偏好，密钥由当前系统的凭据后端处理。
 #[tauri::command]
-pub fn save_speech(db: State<'_, Database>, draft: Draft) -> Result<SettingsView, String> {
+pub async fn save_speech(db: State<'_, Database>, draft: Draft) -> Result<SettingsView, String> {
     let mut connection = connection(&db)?;
     settings::save(&mut connection, draft)
 }

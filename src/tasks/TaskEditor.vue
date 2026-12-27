@@ -2,6 +2,7 @@
 import { BookOpen, FileUp, X } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
 import { parseBook } from '../importer'
+import { isAndroid } from '../platform'
 import BookPicker from './BookPicker.vue'
 import { books, type BookInfo } from './books'
 import type { Task, TaskForm, Word } from '../model'
@@ -158,7 +159,8 @@ function submit() {
           <p v-if="task" class="book-name">{{ task.book }}</p>
           <template v-else>
             <div class="book-actions">
-              <input ref="fileInput" hidden type="file" accept=".json,.jsonl" @change="selectFile" />
+              <!-- Android 文件选择器会将扩展名过滤成 application/json，导致 JSONL 不可选。内容仍由 parseBook 校验。 -->
+              <input ref="fileInput" hidden type="file" :accept="isAndroid ? '*/*' : '.json,.jsonl'" @change="selectFile" />
               <button class="secondary" type="button" :disabled="reading" @click="fileInput?.click()">
                 <FileUp :size="16" aria-hidden="true" /> 选择文件
               </button>

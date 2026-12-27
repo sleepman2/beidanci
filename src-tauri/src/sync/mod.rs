@@ -1,5 +1,8 @@
 mod archive;
+#[cfg_attr(target_os = "android", path = "git_mobile.rs")]
 mod git;
+#[cfg(target_os = "android")]
+pub(crate) use git::init as init_git;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -30,9 +33,11 @@ impl Remote {
     /// 在数据库锁外连接，Git 需先取回当前分支。
     async fn open(config: Config, secret: String) -> Result<Self, String> {
         if config.kind == "git" {
-            return GitRemote::open(&config.endpoint, &config.branch, &config.path)
-                .await
-                .map(Self::Git);
+            #[cfg(target_os = "android")]
+            let remote = GitRemote::open(&config.endpoint, &config.branch, &config.path, &secret);
+            #[cfg(not(target_os = "android"))]
+            let remote = GitRemote::open(&config.endpoint, &config.branch, &config.path);
+            return remote.await.map(Self::Git);
         }
         transport::Remote::new(config, secret).map(Self::Http)
     }
@@ -112,9 +117,9 @@ fn trim_history(conn: &Connection, target: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// 设置页只接收应用凭据是否存在，Git 连接自行通过系统认证。
+/// 设置页只接收应用凭据是否存在，桌面 Git 连接自行通过系统认证。
 #[tauri::command]
-pub fn sync_status(db: State<'_, Database>) -> Result<Value, String> {
+pub async fn sync_status(db: State<'_, Database>) -> Result<Value, String> {
     let conn = database(&db)?;
     let saved = settings::load(&conn)?;
     let configured = saved.is_some();
@@ -123,7 +128,7 @@ pub fn sync_status(db: State<'_, Database>) -> Result<Value, String> {
         "pending":0, "lastSync":null, "history":[]});
     if configured {
         result["hasSecret"] =
-            Value::Bool(config.kind != "git" && settings::resolve(&conn, &config, "").is_ok());
+            Value::Bool(settings::needs_secret(&config) && settings::resolve(&conn, &config, "").is_ok());
         let target = config.target();
         let state = store::status(&conn, &target)?;
         result["pending"] = state["pending"].clone();
@@ -157,7 +162,7 @@ pub async fn sync_configure(
 
 /// 断开仅移除当前应用的连接信息与凭据。
 #[tauri::command]
-pub fn sync_disconnect(db: State<'_, Database>) -> Result<(), String> {
+pub async fn sync_disconnect(db: State<'_, Database>) -> Result<(), String> {
     settings::disconnect(&mut *database(&db)?)
 }
 

@@ -3,6 +3,7 @@ import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { merge, type Snapshot } from './merge'
 import type { Config, SettingsState } from './types'
 import type { useLibrary } from '../store'
+import { isMobile } from '../platform'
 
 /** 原生窗口事件与自动同步开关一一对应。 */
 export type Trigger = 'startup' | 'show' | 'hide' | 'exit'
@@ -95,7 +96,7 @@ export function useSync(library: ReturnType<typeof useLibrary>, draft: () => str
         prompt.value = undefined
         resolve(choice)
       } }
-      void invoke('show_sync_prompt').catch(report)
+      if (!isMobile) void invoke('show_sync_prompt').catch(report)
     })
   }
 
@@ -265,6 +266,7 @@ export function useSync(library: ReturnType<typeof useLibrary>, draft: () => str
 
   /** 未启用联网同步时仍在退出和收起窗口前保存输入。 */
   async function trigger(event: Trigger) {
+    if (isMobile && event === 'exit') return
     if (event === 'exit') return quit()
     if (exiting) return
     if (status.value?.configured && status.value.config[event]) await sync()

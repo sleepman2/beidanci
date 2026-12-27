@@ -1,6 +1,7 @@
 {
   "identifier": "main",
   "windows": ["main"],
+  "platforms": ["linux", "macOS", "windows"],
   "permissions": [
     "core:default",
     "core:window:allow-show",

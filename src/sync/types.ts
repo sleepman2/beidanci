@@ -25,9 +25,9 @@ export interface Config {
   startup: boolean
   /** 退出应用前同步。 */
   exit: boolean
-  /** 收起窗口时执行同步。 */
+  /** 收起窗口或应用进入后台时尝试同步。 */
   hide: boolean
-  /** 从托盘恢复时执行同步。 */
+  /** 从托盘恢复或应用返回前台时执行同步。 */
   show: boolean
 }
 
@@ -37,7 +37,7 @@ export interface SettingsState {
   config: Config
   /** 是否已经完成首次配置并保存。 */
   configured: boolean
-  /** 应用是否保存过密钥；Git 使用系统凭据，不在此报告，密钥值本身不返回前端。 */
+  /** 应用是否保存过密钥，桌面系统 Git 负责的凭据不在此报告。 */
   hasSecret: boolean
   /** 尚待同步的本机变更数量。 */
   pending: number

@@ -1,3 +1,4 @@
+use crate::platform::credentials;
 use reqwest::Url;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -210,31 +211,15 @@ pub(super) fn load(connection: &Connection) -> Result<Saved, String> {
         .map_err(|_| DATABASE_ERROR.into())
 }
 
-/// 用地址的摘要与版本区分 Windows Credential Manager 的条目。
-fn credential(endpoint: &str, slot: &str) -> Result<keyring::Entry, String> {
-    #[cfg(target_os = "windows")]
-    {
-        let target = format!("{:x}-{slot}", Sha256::digest(endpoint.as_bytes()));
-        keyring::Entry::new("beidanci.edge-tts", &target)
-            .map_err(|_| "无法打开 Windows 凭据管理器。".into())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (endpoint, slot);
-        Err("语音密钥需要 Windows 凭据管理器。".into())
-    }
+/// 服务端点摘要和版本沿用旧版 Windows 的账号格式。
+fn credential_account(endpoint: &str, slot: &str) -> String {
+    format!("{:x}-{slot}", Sha256::digest(endpoint.as_bytes()))
 }
 
 /// 在持有数据库锁期间读取当前端点的密钥，使查询与修改有一致的顺序。
 pub(super) fn read_key(endpoint: &Url, slot: Option<&str>) -> Result<Option<String>, String> {
     let Some(slot) = slot else { return Ok(None) };
-    credential(endpoint.as_str(), slot)?
-        .get_password()
-        .map(Some)
-        .map_err(|error| match error {
-            keyring::Error::NoEntry => "已保存的语音密钥缺失，请重新输入或移除密钥。".into(),
-            _ => "无法读取 Windows 凭据管理器中的语音密钥。".into(),
-        })
+    credentials::speech_read(&credential_account(endpoint.as_str(), slot)).map(Some)
 }
 
 /// 保存单行配置，提交失败时仍可使用上一次提交的密钥。
@@ -251,7 +236,7 @@ pub(super) fn save(connection: &mut Connection, mut draft: Draft) -> Result<Sett
         let version: String = transaction
             .query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0))
             .map_err(|_| DATABASE_ERROR)?;
-        let entry = credential(&draft.preferences.base_url, &version)?;
+        let entry = credential_account(&draft.preferences.base_url, &version);
         slot = Some(version);
         Some((entry, key))
     } else {
@@ -266,22 +251,19 @@ pub(super) fn save(connection: &mut Connection, mut draft: Draft) -> Result<Sett
             preferences.sentence_speed, preferences.auto_word, preferences.auto_sentence, slot],
     ).map_err(|_| DATABASE_ERROR)?;
     if let Some((entry, key)) = &new_credential {
-        entry
-            .set_password(key)
-            .map_err(|_| "无法保存语音密钥到 Windows 凭据管理器。")?;
+        credentials::speech_write(entry, key)?;
     }
     if transaction.commit().is_err() {
         if let Some((entry, _)) = new_credential {
-            let _ = entry.delete_credential();
+            let _ = credentials::speech_delete(&entry);
         }
         return Err(DATABASE_ERROR.into());
     }
     if previous.credential_slot != slot {
         if let Some(previous_slot) = previous.credential_slot.as_deref() {
             // 旧条目已无法被应用引用，清理由凭据管理器尽力完成。
-            if let Ok(entry) = credential(&previous.preferences.base_url, previous_slot) {
-                let _ = entry.delete_credential();
-            }
+            let account = credential_account(&previous.preferences.base_url, previous_slot);
+            let _ = credentials::speech_delete(&account);
         }
     }
     Ok(Saved {

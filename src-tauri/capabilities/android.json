@@ -1,0 +1,8 @@
+{
+  "identifier": "android",
+  "windows": ["main"],
+  "platforms": ["android"],
+  "permissions": [
+    "core:default"
+  ]
+}

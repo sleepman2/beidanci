@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { AlertCircle, Cloud, Database, GitBranch, History, Radio, RotateCcw, Save, Unlink } from 'lucide-vue-next'
 import type { Config, SettingsState } from './types'
+import { isAndroid, isMobile } from '../platform'
 
 const props = defineProps<{
   /** 主线程提供的同步状态快照。 */
@@ -54,8 +55,12 @@ const providers = [
 /** 首次使用的分支和远端目录。 */
 const defaults = { branch: 'main', path: 'beidanci' }
 
-/** 四个开关的节点、标签和实际作用说明。 */
-const switches = [
+/** 移动端进程可能被系统直接回收，恢复前台时再补传未完成的同步。 */
+const switches = isMobile ? [
+  { key: 'startup', label: '启动时同步', hint: '打开应用并进入首页后自动同步。' },
+  { key: 'show', label: '返回前台时同步', hint: '回到拾词时检查其他设备的学习进度。' },
+  { key: 'hide', label: '进入后台时同步', hint: '先保存本机进度，再尝试同步。' },
+] as const : [
   { key: 'startup', label: '启动时同步', hint: '打开应用并进入首页后自动同步。' },
   { key: 'show', label: '显示窗口时同步', hint: '从托盘重新打开隐藏的窗口时自动同步。' },
   { key: 'hide', label: '收起时同步', hint: '窗口收起到托盘后自动同步。' },
@@ -74,12 +79,28 @@ const savedConfig = computed(() => projectConfig(props.state.config))
 const draft = ref<Config>(projectConfig(props.state.config))
 /** 连接验证通过并保存后清空，校验失败时保留输入供用户修正。 */
 const secret = ref('')
+/** Git 认证数据只随本次请求提交，账号不参与计算历史仓库的同步目标标识。 */
+const gitAccount = ref('')
+/** SSH 私钥和主机指纹在切换服务时一并清空。 */
+const privateKey = ref('')
+/** 可信主机公钥的 SHA256 指纹，与用户的登录公钥无关。 */
+const fingerprint = ref('')
+/** 两种 SSH 克隆地址共用相同的凭据表单。 */
+const ssh = computed(() => /^(ssh:\/\/|[^:/\s]+@)/i.test(draft.value.endpoint.trim()))
+
+/** 配置刷新或切换目标时丢弃临时凭据，防止带到其他服务器。 */
+function clearCredentials() {
+  secret.value = ''
+  gitAccount.value = ''
+  privateKey.value = ''
+  fingerprint.value = ''
+}
 /** 保存后的配置回读与普通的同步状态刷新分开处理。 */
 let saving = false
 /** 当前服务类型的入口文案和凭据提示。 */
 const provider = computed(() => providers.find(item => item.kind === draft.value.kind) ?? providers[0])
-/** 非 Git 服务是否可沿用应用保存的密钥，用于密钥输入框提示。 */
-const usesSavedSecret = computed(() => draft.value.kind !== 'git' && props.state.hasSecret &&
+/** 只有与已保存服务完全相同的目标才可沿用密钥。 */
+const usesSavedSecret = computed(() => props.state.hasSecret &&
   (['kind', 'endpoint', 'username', 'region', 'bucket', 'repo', 'branch', 'path'] as const)
     .every(key => draft.value[key] === savedConfig.value[key]))
 /** 是否已配置过同步服务。 */
@@ -92,17 +113,20 @@ const confirmingDisconnect = ref(false)
 const confirmDialog = ref<HTMLDialogElement>()
 // 切换服务时清空上一个服务的凭据，避免把密钥发给另一家服务。
 watch(() => draft.value.kind, kind => {
-  secret.value = ''
+  clearCredentials()
   const saved = savedConfig.value
   const { startup, show, hide, exit } = draft.value
   draft.value = kind === saved.kind ? { ...saved, startup, show, hide, exit } : {
     kind, endpoint: '', username: '', region: 'us-east-1', bucket: '', repo: '', ...defaults, startup, show, hide, exit,
   }
 })
+watch(() => draft.value.endpoint, () => {
+  if (isAndroid && draft.value.kind === 'git') clearCredentials()
+})
 watch(() => props.state.config, config => {
   if (saving || !props.state.configured) {
     draft.value = projectConfig(config)
-    secret.value = ''
+    clearCredentials()
     saving = false
   }
 })
@@ -111,7 +135,7 @@ watch(() => props.busy, busy => {
 })
 
 onBeforeUnmount(() => {
-  secret.value = ''
+  clearCredentials()
   confirmDialog.value?.close()
 })
 
@@ -126,6 +150,12 @@ function submittedConfig(): { config: Config, secret: string } {
     repo: draft.value.repo.trim(),
     branch: draft.value.branch.trim() || defaults.branch,
     path: draft.value.path.trim() || defaults.path,
+  }
+  if (isAndroid && config.kind === 'git') {
+    const auth = ssh.value
+      ? { privateKey: privateKey.value, passphrase: secret.value, fingerprint: fingerprint.value.trim() }
+      : { username: gitAccount.value.trim(), token: secret.value }
+    return { config, secret: Object.values(auth).some(Boolean) ? JSON.stringify(auth) : '' }
   }
   return { config, secret: secret.value }
 }
@@ -236,7 +266,7 @@ const lastSyncText = computed(() => props.state.lastSync === null ? '尚未同�
         </label>
       </div>
       <p class="provider-hint"><component :is="provider.icon" :size="15" aria-hidden="true" />{{ provider.hint }}</p>
-      <p v-if="state.config.kind === 'github' && draft.kind === 'git'" class="provider-hint">
+      <p v-if="!isAndroid && state.config.kind === 'github' && draft.kind === 'git'" class="provider-hint">
         已填入原 GitHub 仓库地址。配置好系统 Git 凭据后，点击「保存并同步」完成切换。
       </p>
 
@@ -260,6 +290,29 @@ const lastSyncText = computed(() => props.state.lastSync === null ? '尚未同�
           <input v-model="secret" type="password" autocomplete="new-password" maxlength="4096" spellcheck="false"
             :placeholder="usesSavedSecret ? '已保存密钥，留空继续沿用' : provider.secretHint" />
         </label>
+        <template v-if="isAndroid && draft.kind === 'git'">
+          <template v-if="ssh">
+            <label class="field wide">
+              <span>SSH 私钥</span>
+              <textarea v-model="privateKey" rows="4" autocomplete="off" autocapitalize="off" spellcheck="false"
+                placeholder="粘贴完整私钥，包含首尾标记" />
+            </label>
+            <label class="field wide">
+              <span>服务器主机指纹</span>
+              <input v-model="fingerprint" autocomplete="off" spellcheck="false" placeholder="SHA256:…" />
+              <small class="field-hint">请从 Git 服务商或服务器管理员处核对主机公钥指纹。</small>
+            </label>
+          </template>
+          <label v-else class="field">
+            <span>Git 用户名</span>
+            <input v-model="gitAccount" autocomplete="off" spellcheck="false" autocapitalize="off" />
+          </label>
+          <label class="field">
+            <span>{{ ssh ? '私钥口令（可选）' : '访问令牌' }}</span>
+            <input v-model="secret" type="password" autocomplete="off" spellcheck="false" />
+          </label>
+          <small v-if="usesSavedSecret" class="field wide">认证信息全部留空可沿用已保存的凭据。</small>
+        </template>
         <label v-if="draft.kind === 's3'" class="field">
           <span>区域（Region）</span>
           <input v-model="draft.region" type="text" spellcheck="false" autocomplete="off" placeholder="例如 us-east-1 或 auto" />
@@ -277,7 +330,8 @@ const lastSyncText = computed(() => props.state.lastSync === null ? '尚未同�
           <input v-model="draft.path" type="text" spellcheck="false" autocomplete="off" :placeholder="defaults.path" />
         </label>
       </div>
-      <p class="secret-note"><AlertCircle :size="15" aria-hidden="true" />{{ draft.kind === 'git'
+      <p v-if="isAndroid" class="secret-note">凭据经 Android 密钥库保护，仅保存在本机。</p>
+      <p v-else class="secret-note"><AlertCircle :size="15" aria-hidden="true" />{{ draft.kind === 'git'
         ? '需要本机安装 Git。HTTPS 使用已保存的系统 Git 凭据。SSH 使用本机密钥，需事先信任主机。测试连接只读。'
         : '密钥保存在 Windows 凭据管理器中。' }}</p>
 
@@ -326,7 +380,7 @@ const lastSyncText = computed(() => props.state.lastSync === null ? '尚未同�
       <form @submit.prevent="confirm">
         <h2 id="sync-confirm-title">{{ pendingRestore ? '恢复历史版本' : '断开同步服务' }}</h2>
         <p v-if="pendingRestore">确定恢复到 {{ formatTime(pendingRestore.at) }} 的版本？这会替换本机和云端的学习数据。操作前会自动保存恢复点。</p>
-        <p v-else-if="state.config.kind === 'git'">断开后会停止同步。重新连接同一仓库、分支和目录后，可以使用本机恢复点。</p>
+        <p v-else-if="!isAndroid && state.config.kind === 'git'">断开后会停止同步。重新连接同一仓库、分支和目录后，可以使用本机恢复点。</p>
         <p v-else>断开后会移除拾词保存的凭据并停止同步。重新连接同一目标后，可以使用本机恢复点。</p>
         <div class="dialog-actions">
           <button class="secondary" type="button" :disabled="busy" autofocus @click="cancelConfirm">取消</button>
@@ -384,7 +438,7 @@ p { color: var(--muted); font-size: 14px; line-height: 1.65; overflow-wrap: anyw
 .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .field { display: grid; gap: 6px; min-width: 0; font-size: 14px; font-weight: 600; }
 .field.wide { grid-column: 1 / -1; }
-.field input {
+.field input, .field textarea {
   width: 100%;
   min-height: 40px;
   border: 1px solid var(--line);
@@ -394,6 +448,7 @@ p { color: var(--muted); font-size: 14px; line-height: 1.65; overflow-wrap: anyw
   font-weight: 400;
 }
 .secret-note { font-size: 13px; }
+.field textarea { color: inherit; font: inherit; resize: vertical; -webkit-text-security: disc; }
 .switch-head, .history-head, .switch-row, .history-list li {
   display: flex;
   align-items: center;

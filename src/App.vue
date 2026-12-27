@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch, watchEffect } from 'vue'
-import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window'
 import {
   BookOpen, Check, Cloud, CloudAlert, CloudUpload, Expand, House, LibraryBig, LoaderCircle, Moon, Palette, PanelTopClose, Pencil, Pin, PinOff,
@@ -12,10 +11,14 @@ import Study from './study/Study.vue'
 import Settings from './speech/Settings.vue'
 import SyncSettings from './sync/Settings.vue'
 import { useSync, type Trigger } from './sync'
-import { setStudyVisible } from './speech'
+import { setStudyVisible, stopSpeech } from './speech'
 import ThemeSettings from './themes/Settings.vue'
 import { cssVariables, useAppearance } from './themes'
 import { useLibrary } from './store'
+import { invoke } from '@tauri-apps/api/core'
+import { isAndroid, isMobile } from './platform'
+import { listenMobileLifecycle } from './platform/lifecycle'
+import { installViewportAdaptation } from './platform/viewport'
 import type { Task, TaskForm, Word } from './model'
 
 /** 仅首页启动学习，进入题面时暂时隐藏其他导航。 */
@@ -43,6 +46,10 @@ watchEffect(() => {
   // 页面、弹窗与浏览器原生控件共用 HTML 根元素的主题。
   const root = document.documentElement
   root.dataset.theme = appearance.scheme
+  root.dataset.platform = isMobile ? 'mobile' : 'desktop'
+  // 系统状态栏和手势导航区域沿用当前主题，避免夜间模式出现亮色边带。
+  const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+  if (themeColor) themeColor.content = appearance.colors.paper
   for (const [key, color] of Object.entries(cssVariables(appearance.colors))) root.style.setProperty(key, color)
 })
 /** 共享学习数据。 */
@@ -88,12 +95,67 @@ const hotkey = ref(false)
 let normalSize: LogicalSize
 /** 使用 Tauri 的当前窗口，浮窗和大窗口共用同一题面。 */
 const desktop = getCurrentWindow()
-/** 托盘隐藏不一定触发网页可见性事件，直接监听桌面窗口的切换。 */
-const visibilityListener = desktop.listen<boolean>('study-visible', event => setStudyVisible(event.payload))
-/** 接管退出前先注册监听，避免用户请求退出时遗漏保存。 */
-const syncListener = desktop.listen<Trigger>('sync-trigger', event => {
-  void cloud.trigger(event.payload).catch(cloud.report)
-})
+/** 卸载时移除键盘视口监听。 */
+let stopViewport: (() => void) | undefined
+/** 桌面托盘和移动端生命周期共用同一组监听清理逻辑。 */
+const lifecycleListeners: Array<Promise<() => void>> = isMobile
+  ? listenMobileLifecycle(desktop, { suspend: suspendMobile, resume: resumeMobile })
+  : [
+      // 托盘隐藏不一定触发网页可见性事件，直接监听桌面窗口的切换。
+      desktop.listen<boolean>('study-visible', event => setStudyVisible(event.payload)),
+      // 接管退出前先注册监听，避免用户请求退出时遗漏保存。
+      desktop.listen<Trigger>('sync-trigger', event => {
+        void cloud.trigger(event.payload).catch(cloud.report)
+      }),
+    ]
+
+/** 进入后台前暂停发音并保存草稿，已配置且开启开关时同时尝试同步。 */
+function suspendMobile() {
+  stopSpeech()
+  setStudyVisible(false)
+  syncTime()
+  void cloud.trigger('hide').catch(cloud.report)
+}
+
+/** 回到前台后刷新日期并恢复后台准备，返回前台同步由现有队列合并重复请求。 */
+function resumeMobile() {
+  syncTime()
+  setStudyVisible(true)
+  void cloud.trigger('show').catch(cloud.report)
+}
+
+/** Android 返回键优先交给最上层弹窗、学习页或子页面，首页保留系统退后台行为。 */
+function handleBack(event: Event) {
+  const dialogs = document.querySelectorAll<HTMLDialogElement>('dialog[open]')
+  const dialog = dialogs[dialogs.length - 1]
+  if (dialog) {
+    event.preventDefault()
+    dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+    return
+  }
+  const menu = 'hidePopover' in HTMLElement.prototype && document.querySelector<HTMLElement>('[popover]:popover-open')
+  if (menu) {
+    event.preventDefault()
+    menu.hidePopover()
+    return
+  }
+  if (library.session) {
+    event.preventDefault()
+    const activeStudy = study.value
+    if (activeStudy) activeStudy.back()
+    else void library.leave(undefined)
+    return
+  }
+  if (removing.value) {
+    event.preventDefault()
+    removing.value = undefined
+    return
+  }
+  if (page.value !== '今日学习') {
+    event.preventDefault()
+    page.value = '今日学习'
+  }
+}
 
 /** 后台返回时刷新日期和复习到期数。 */
 function syncTime() {
@@ -113,8 +175,8 @@ async function load() {
   ready.value = await library.init()
   if (!ready.value) return
   try {
-    await syncListener
-    await invoke('exit_ready')
+    await Promise.all(lifecycleListeners)
+    if (!isMobile) await invoke('exit_ready')
     await cloud.refresh()
     await cloud.trigger('startup')
   } catch (reason) {
@@ -123,25 +185,29 @@ async function load() {
 }
 
 onMounted(async () => {
+  stopViewport = installViewportAdaptation()
   window.addEventListener('focus', syncTime)
+  if (isAndroid) window.addEventListener('beidanci-back', handleBack)
   void load()
-  void invoke<boolean>('hotkey_enabled').then(enabled => { hotkey.value = enabled })
+  if (!isMobile) void invoke<boolean>('hotkey_enabled').then(enabled => { hotkey.value = enabled })
   // 在首次显示前恢复主题，避免夜间启动时闪白。读取失败时仍显示日间界面和错误提示。
   stopWatchingTheme = appearance.watchSystemTheme()
   await appearance.init()
   await nextTick()
-  await desktop.show()
+  if (!isMobile) await desktop.show()
 })
 onUnmounted(() => {
   cloud.dispose()
-  void syncListener.then(unlisten => unlisten())
-  void visibilityListener.then(unlisten => unlisten())
+  stopViewport?.()
+  if (isAndroid) window.removeEventListener('beidanci-back', handleBack)
+  for (const listener of lifecycleListeners) void listener.then(unlisten => unlisten()).catch(() => {})
   window.removeEventListener('focus', syncTime)
   stopWatchingTheme?.()
 })
 
 /** 切换迷你面板时保存正常窗口的逻辑尺寸，兼容不同系统缩放。 */
 async function resize() {
+  if (isMobile) return
   try {
     if (!compact.value) {
       if (await desktop.isMaximized()) await desktop.unmaximize()
@@ -157,6 +223,7 @@ async function resize() {
 
 /** 系统操作成功后再变更按钮状态。 */
 async function pin() {
+  if (isMobile) return
   try {
     await desktop.setAlwaysOnTop(!pinned.value)
     pinned.value = !pinned.value
@@ -229,10 +296,10 @@ async function confirmDelete() {
               <span>{{ option.label }}</span>
             </button>
           </div>
-          <button class="icon-btn" :class="{ selected: pinned }" :title="pinned ? '取消置顶' : '窗口置顶'" @click="pin">
+          <button v-if="!isMobile" class="icon-btn" :class="{ selected: pinned }" :title="pinned ? '取消置顶' : '窗口置顶'" @click="pin">
             <component :is="pinned ? PinOff : Pin" :size="17"/>
           </button>
-          <button class="icon-btn" :title="compact ? '恢复大窗口' : '迷你窗口'" @click="resize">
+          <button v-if="!isMobile" class="icon-btn" :title="compact ? '恢复大窗口' : '迷你窗口'" @click="resize">
             <component :is="compact ? Expand : PanelTopClose" :size="18"/>
           </button>
         </div>

@@ -6,6 +6,7 @@ import {
 } from 'lucide-vue-next'
 import type { Grade, Session, Stage, TaskData } from '../model'
 import { preload, speak, speechError, stopSpeech, waitingKind, type Utterance } from '../speech'
+import { isMobile } from '../platform'
 
 /** 当前题加后四题，按队列位置限制预取范围。 */
 const PRELOAD_POSITIONS = 5
@@ -99,7 +100,11 @@ const spelling = ref(props.session.draft)
 function currentDraft() {
   if (item.value?.stage === 'spell' && !props.session.revealed) return spelling.value
 }
-defineExpose({ currentDraft })
+/** 供 Android 返回键复用退出学习入口，先保存草稿再回到首页。 */
+function back() {
+  exit()
+}
+defineExpose({ currentDraft, back })
 /** 拼写输入用于切题时聚焦。 */
 const spellingInput = ref<HTMLInputElement>()
 /** 学习区是浮窗内的独立滚动容器。 */
@@ -279,7 +284,8 @@ watch(questionId, () => {
 
 watch(questionId, () => {
   if (panel.value) panel.value.scrollTop = 0
-  spellingInput.value?.focus({ preventScroll: true })
+  // 移动端由用户主动点击输入框，避免每次切题都弹出软键盘。
+  if (!isMobile) spellingInput.value?.focus({ preventScroll: true })
 }, { flush: 'post' })
 
 /** 提示、答案和例句翻页共用同一处自动发音逻辑。 */
@@ -320,7 +326,7 @@ watch(() => props.session.queue.slice(0, PRELOAD_POSITIONS).map(item => wordsByK
 
 onMounted(() => {
   window.addEventListener('keydown', handleKey)
-  spellingInput.value?.focus({ preventScroll: true })
+  if (!isMobile) spellingInput.value?.focus({ preventScroll: true })
 })
 
 onBeforeUnmount(() => {

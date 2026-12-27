@@ -1,6 +1,6 @@
 # 本地开发指南
 
-拾词是 Windows 桌面应用：前端使用 Vue 3、TypeScript、Pinia 和 Vite，桌面端使用 Tauri 2、Rust 和 SQLite。学习、复习和设置均在本机完成，开发时不依赖后端服务；Edge TTS 发音为可选功能，在应用内配置即可。
+拾词的 Windows 和 Android 客户端共用 Vue 3、TypeScript、Pinia、Vite、Tauri 2、Rust 和 SQLite。学习、复习和设置均在本机完成，发音服务可在应用内配置。移动端工具链、构建和平台接入位置见 [Android 开发与验证](android.md)。
 
 本文说明 Windows 下的环境安装、启动方式、验证命令和常见问题。项目运行环境要求以 [Tauri 环境准备文档](https://v2.tauri.app/start/prerequisites/) 为准。
 

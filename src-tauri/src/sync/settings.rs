@@ -1,3 +1,4 @@
+use crate::platform::credentials;
 use reqwest::Url;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -6,9 +7,6 @@ use uuid::Uuid;
 
 /// 默认远端目录前缀，三种服务共用同一约定。
 const DEFAULT_PATH: &str = "beidanci";
-
-/// Windows Credential Manager 中保存同步授权条目的服务名。
-const CREDENTIAL_SERVICE: &str = "beidanci.sync";
 
 /// SQLite 故障统一返回中文摘要，避免暴露底层细节。
 const DATABASE_ERROR: &str = "无法读写同步设置数据库。";
@@ -190,9 +188,9 @@ pub(super) fn git_endpoint(value: &str) -> Result<String, String> {
 }
 
 /// 统一检查主机、协议和用户信息，拒绝本地路径、访问令牌和外部 Git 助手地址。
-fn parse_git_endpoint(value: &str) -> Result<Url, String> {
+pub(super) fn parse_git_endpoint(value: &str) -> Result<Url, String> {
     let invalid =
-        || "请输入 Git 仓库的 HTTPS 或 SSH 克隆地址，密钥请在系统 Git 中配置。".to_string();
+        || "请输入不含密钥的 Git HTTPS 或 SSH 克隆地址。".to_string();
     if value
         .chars()
         .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '\\')
@@ -399,23 +397,14 @@ fn reference(conn: &Connection) -> Result<Option<(String, String)>, String> {
     .map_err(|_| DATABASE_ERROR.into())
 }
 
-/// 打开当前目标对应的 Credential Manager 条目。
-fn credential(target: &str, slot: &str) -> Result<keyring::Entry, String> {
-    #[cfg(target_os = "windows")]
-    {
-        keyring::Entry::new(CREDENTIAL_SERVICE, &format!("{target}-{slot}"))
-            .map_err(|_| "无法打开 Windows 凭据管理器。".into())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (target, slot);
-        Err("同步密钥需要 Windows 凭据管理器。".into())
-    }
+/// 桌面 Git 使用已有系统凭据，Android 由应用为此仓库单独保存授权。
+pub(super) fn needs_secret(config: &Config) -> bool {
+    cfg!(target_os = "android") || config.kind != "git"
 }
 
 /// 仅对同一规范化目标复用密钥。WebDAV 密码可含空格和非 ASCII 字符。
 pub fn resolve(conn: &Connection, config: &Config, secret: &str) -> Result<String, String> {
-    if config.kind == "git" {
+    if !needs_secret(config) {
         if !secret.is_empty() {
             return Err("Git 同步使用系统 Git 凭据，请在系统 Git 中配置密钥。".into());
         }
@@ -427,15 +416,17 @@ pub fn resolve(conn: &Connection, config: &Config, secret: &str) -> Result<Strin
         }
         return Ok(secret.to_owned());
     }
+    // GitHub 的 HTTPS 和 SSH 地址可共用学习基线，登录凭据只能用于原克隆地址。
+    #[cfg(target_os = "android")]
+    if config.kind == "git"
+        && !load(conn)?.is_some_and(|saved| saved.kind == "git" && saved.endpoint == config.endpoint)
+    {
+        return Err("当前 Git 地址没有已保存的凭据，请重新输入。".into());
+    }
     let (target, slot) = reference(conn)?
         .filter(|(target, _)| target == &config.target())
         .ok_or("当前同步目标没有已保存的密钥，请重新输入。")?;
-    credential(&target, &slot)?
-        .get_password()
-        .map_err(|error| match error {
-            keyring::Error::NoEntry => "已保存的同步密钥缺失，请重新输入。".into(),
-            _ => "无法读取 Windows 凭据管理器中的同步密钥。".into(),
-        })
+    credentials::sync_read(&format!("{target}-{slot}"))
 }
 
 /// 先写新密钥，再原子更新引用。任一步失败都可以继续使用上一次的配置。
@@ -443,7 +434,7 @@ pub fn save(conn: &mut Connection, config: &Config, secret: &str) -> Result<(), 
     let previous = reference(conn)?;
     let target = config.target();
     let raw = serde_json::to_string(config).map_err(|_| DATABASE_ERROR)?;
-    if config.kind == "git" {
+    if !needs_secret(config) {
         return save_git(conn, config, &target, &raw, previous);
     }
     // 仅修改同步时机时保留原凭据，目标变化必须重新输入密钥。
@@ -461,10 +452,8 @@ pub fn save(conn: &mut Connection, config: &Config, secret: &str) -> Result<(), 
         };
     }
     let slot = Uuid::new_v4().to_string();
-    let entry = credential(&target, &slot)?;
-    entry
-        .set_password(secret)
-        .map_err(|_| "无法保存密钥到 Windows 凭据管理器。")?;
+    let account = format!("{target}-{slot}");
+    credentials::sync_write(&account, secret)?;
     if conn
         .execute(
             "INSERT OR REPLACE INTO sync_settings(id,config,target,slot) VALUES(1,?1,?2,?3)",
@@ -472,13 +461,11 @@ pub fn save(conn: &mut Connection, config: &Config, secret: &str) -> Result<(), 
         )
         .is_err()
     {
-        let _ = entry.delete_credential();
+        let _ = credentials::sync_delete(&account);
         return Err(DATABASE_ERROR.into());
     }
     if let Some((old_target, old_slot)) = previous.filter(|(_, slot)| !slot.is_empty()) {
-        if let Ok(old) = credential(&old_target, &old_slot) {
-            let _ = old.delete_credential();
-        }
+        let _ = credentials::sync_delete(&format!("{old_target}-{old_slot}"));
     }
     Ok(())
 }
@@ -514,9 +501,7 @@ fn save_git(
     .map_err(|_| DATABASE_ERROR)?;
     tx.commit().map_err(|_| DATABASE_ERROR)?;
     if let Some((old_target, old_slot)) = previous.filter(|(_, slot)| !slot.is_empty()) {
-        if let Ok(old) = credential(&old_target, &old_slot) {
-            let _ = old.delete_credential();
-        }
+        let _ = credentials::sync_delete(&format!("{old_target}-{old_slot}"));
     }
     Ok(())
 }
@@ -558,10 +543,7 @@ pub fn disconnect(conn: &mut Connection) -> Result<(), String> {
         tx.execute("DELETE FROM sync_settings WHERE id=1", [])
             .map_err(|_| DATABASE_ERROR)?;
         if !slot.is_empty() {
-            match credential(&target, &slot)?.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => {}
-                Err(_) => return Err("无法移除 Windows 中的同步凭据。".into()),
-            }
+            credentials::sync_delete(&format!("{target}-{slot}"))?;
         }
     }
     tx.commit().map_err(|_| DATABASE_ERROR.into())
