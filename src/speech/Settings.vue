@@ -209,7 +209,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <p class="feedback">配置服务后，学习页会联网准备当前及后四题的单词和首条英文例句。关闭自动播放仍会准备，收起到托盘时暂停。音频缓存最多 128 条、共 2 MiB。</p>
+      <p class="feedback">配置服务后，学习页会联网准备当前及后四题的单词和首条英文例句。关闭自动播放仍会准备，隐藏窗口时暂停。音频缓存最多 128 条、共 2 MiB。</p>
       <div class="actions">
         <button type="submit" class="primary"><Save :size="16" aria-hidden="true" /> 保存设置</button>
         <button type="button" @click="test(false)"><Radio :size="16" aria-hidden="true" /> 测试连接</button>

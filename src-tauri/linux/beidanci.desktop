@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=拾词
+Comment=本地英语词汇学习
+Exec={{exec}}{{exec_arg}}
+Icon={{icon}}
+Terminal=false
+Categories=Education;Languages;

@@ -4,7 +4,7 @@
 
 ## 下载
 
-在 [GitHub Releases](https://github.com/sleepman2/beidanci/releases/latest) 下载 Windows x64 版本。
+在 [GitHub Releases](https://github.com/sleepman2/beidanci/releases/latest) 下载 Windows x64、Linux x64 或 Android 调试版。Android 文件名为 `beidanci-full-android-debug.apk`，安装方式见 [Android 开发与验证](docs/android.md#构建与安装)。
 
 | 版本 | 安装版 | 独立运行版 |
 | --- | --- | --- |
@@ -12,6 +12,17 @@
 | 精简版，自行导入词本 | `beidanci-lite-x64-setup.exe` | `beidanci-lite-x64-portable.zip` |
 
 安装版运行安装程序后，从开始菜单打开拾词。独立运行版解压到自己的文件夹，双击 `beidanci.exe`。两个版本使用同一份本机学习数据。切换版本前请从系统托盘退出拾词，已经创建的任务可以在任一版本中继续学习。
+
+### Linux 桌面
+
+在 Linux Mint 22 或 Ubuntu 24.04 的 x64 桌面上，从上方的 GitHub Releases 下载 Debian 安装包。也可按[本地开发指南](docs/development.md#构建发布包)自行构建。进入安装包所在目录，选择一个版本安装。
+
+- 完整版含 81 本词书，运行 `sudo apt install ./beidanci-full-x64.deb`。
+- 精简版支持导入词本，运行 `sudo apt install ./beidanci-lite-x64.deb`。
+
+同版本切换时，先退出拾词，再运行 `sudo apt install --reinstall ./目标包名.deb`。两个版本共用学习数据。
+
+在应用菜单中打开「拾词」。关闭主窗口会保存学习进度，并按同步设置退出。X11 下可用 `Ctrl + Alt + B` 或 `beidanci --toggle` 隐藏和恢复窗口。Wayland 下窗口置顶和最小化后切换的行为受桌面合成器限制。
 
 ## 使用
 
@@ -27,9 +38,9 @@ Windows 支持学习浮窗及系统托盘。按 `Ctrl+Alt+B` 可显示或隐藏�
 1. 在第一台电脑上打开**数据同步**，选择一种服务。为拾词指定独立的同步目录，默认目录为 `beidanci`。
    - **WebDAV** 填写服务地址、用户名和密码。服务需要支持强 ETag 和条件写入。
    - **S3 兼容存储** 填写存储桶所在区域的服务根地址、区域、存储桶、Access Key ID 和 Secret Access Key。服务需要支持路径式寻址和条件写入。
-   - **Git 仓库** 可连接 GitHub、Gitee、GitLab 或自建 Git 服务。安装 Git for Windows 后填写私有仓库的 HTTPS 或 SSH 克隆地址、分支和同步目录。SSH 地址支持 `ssh://git@host/path` 和 `git@host:path`。
+   - **Git 仓库** 可连接 GitHub、Gitee、GitLab 或自建 Git 服务。桌面端先安装系统 Git，再填写私有仓库的 HTTPS 或 SSH 克隆地址、分支和同步目录。SSH 地址支持 `ssh://git@host/path` 和 `git@host:path`。
 2. 点击**测试连接**。验证通过后，点击**保存并同步**，等待显示“已同步”。
-3. 在另一台电脑上连接同一服务和目录。使用 S3 时选同一存储桶，使用 Git 时选同一仓库和分支。WebDAV 和 S3 的密钥由拾词保存在 Windows 凭据管理器中。
+3. 在另一台电脑上连接同一服务和目录。使用 S3 时选同一存储桶，使用 Git 时选同一仓库和分支。WebDAV 和 S3 的密钥保存在 Windows 凭据管理器或 Linux 系统密钥环中。
 4. 如果两边已有学习记录，先核对任务数、已学词数和熟词数，再选择**合并双方数据**或指定要保留的一侧。返回首页，选择**继续学习**或**继续复习**。
 
 拾词同步任务、词本、答题历史、熟词、复习计划和当前题面。外观、发音设置和音频缓存保留在本机。
@@ -94,9 +105,9 @@ JSON 文件使用对象数组，JSONL 文件每行写一个对象。通用格式
 
 ### 数据和发音
 
-词本、学习记录和设置保存在本机 SQLite 数据库 `%LOCALAPPDATA%\app.beidanci.desktop\vocabulary.db` 中。学词和复习可以离线进行。
+词本、学习记录和设置保存在本机 SQLite 数据库中。Windows 路径为 `%LOCALAPPDATA%\app.beidanci.desktop\vocabulary.db`。Linux 默认路径为 `~/.local/share/app.beidanci.desktop/vocabulary.db`，设置了 `XDG_DATA_HOME` 时以该目录代替 `~/.local/share`。学词和复习可以离线进行。
 
-发音为可选功能。在发音设置中填入兼容 `/v1/audio/speech` 的 Edge TTS 服务地址，选择音色和语速。若服务要求 Bearer 密钥，可在设置中输入并保存到 Windows 凭据管理器。
+发音为可选功能。在发音设置中填入兼容 `/v1/audio/speech` 的 Edge TTS 服务地址，选择音色和语速。若服务要求 Bearer 密钥，可在设置中输入并保存。Linux 保存同步和发音密钥需要已解锁的 Secret Service 密钥环，例如 GNOME Keyring。
 
 配置服务后，即使关闭自动播放，学习页也会为当前题及后四题准备单词和首条有效英文例句。缓存未命中时会把相应英文发送至配置的服务。其他例句在点播或触发自动朗读时生成。收起到托盘会暂停新的后台请求，退出学习会清空待办，已发出的请求可以完成。清空服务地址并保存即可停用联网发音。
 

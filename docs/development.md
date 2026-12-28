@@ -1,6 +1,6 @@
 # 本地开发指南
 
-拾词的 Windows 和 Android 客户端共用 Vue 3、TypeScript、Pinia、Vite、Tauri 2、Rust 和 SQLite。学习、复习和设置均在本机完成，发音服务可在应用内配置。移动端工具链、构建和平台接入位置见 [Android 开发与验证](android.md)。
+拾词的 Windows、Linux 和 Android 客户端共用 Vue 3、TypeScript、Pinia、Vite、Tauri 2、Rust 和 SQLite。学习、复习和设置均在本机完成，发音服务可在应用内配置。移动端工具链、构建和平台接入位置见 [Android 开发与验证](android.md)。
 
 本文说明 Windows 下的环境安装、启动方式、验证命令和常见问题。项目运行环境要求以 [Tauri 环境准备文档](https://v2.tauri.app/start/prerequisites/) 为准。
 
@@ -190,7 +190,16 @@ Stop-Process -Id <OwningProcess> -Force
 
 ## 构建发布包
 
-生成 Windows x64 的两个版本前，先通过测试：
+Windows x64 和 Linux x64 共用以下构建命令。Linux Mint 22 或 Ubuntu 24.04 构建机需要 Node.js 22、Rust、Git 和以下系统依赖。
+
+```sh
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev
+npm ci
+```
+
+要验证 Linux 凭据存取，安装 `dbus` 和 `gnome-keyring` 后，在项目根目录运行 `bash scripts/test-linux-credentials.sh`。脚本在独立的 D-Bus 会话中创建临时密钥环。
+
+构建完整版前，请先准备上文的 `reference/dict-master.zip`。在项目根目录运行测试和打包命令。
 
 ```powershell
 npm test
@@ -205,4 +214,4 @@ npm run release:full
 npm run release:lite
 ```
 
-安装程序和独立运行压缩包位于 `release/<版本号>/`，例如 `release/0.2.5/`。直接运行 `npm run tauri build` 默认生成精简版。
+产物位于 `release/<版本号>/`。Windows 生成安装程序和独立运行压缩包，Linux 生成 `beidanci-full-x64.deb` 和 `beidanci-lite-x64.deb`。直接运行 `npm run tauri build` 默认生成精简版。

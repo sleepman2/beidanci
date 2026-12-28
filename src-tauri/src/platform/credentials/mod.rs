@@ -1,4 +1,4 @@
-//! 跨平台凭据存储：Windows 沿用凭据管理器，Android 使用密钥库保护的私有密文文件。
+//! 跨平台凭据存储：Windows 使用凭据管理器，Linux 使用 Secret Service，Android 使用密钥库保护的私有密文文件。
 
 /// 语音服务在凭据存储中的服务名，与 Windows 历史条目保持一致。
 pub(crate) const SPEECH_SERVICE: &str = "beidanci.edge-tts";
@@ -24,19 +24,28 @@ fn store_name() -> &'static str {
 }
 
 /// 返回当前平台凭据存储在中文提示中的名称。
+#[cfg(target_os = "linux")]
+fn store_name() -> &'static str {
+    "Linux 系统密钥环"
+}
+
+/// 返回当前平台凭据存储在中文提示中的名称。
 #[cfg(target_os = "android")]
 fn store_name() -> &'static str {
     "Android 密钥库"
 }
 
 /// 返回当前平台凭据存储在中文提示中的名称。
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
 fn store_name() -> &'static str {
     "系统凭据管理器"
 }
 
 /// 生成凭据后端不可用时的统一提示。
 fn unavailable_message() -> String {
+    #[cfg(target_os = "linux")]
+    return "无法打开系统密钥环，请确认 Secret Service 已启动并解锁密钥环。".into();
+    #[cfg(not(target_os = "linux"))]
     format!("无法打开 {}。", store_name())
 }
 
@@ -150,6 +159,10 @@ mod backend {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod backend;
 
 /// Android 后端通过 Tauri 移动插件调用原生 AndroidKeyStore AES-GCM 加密存储。
 #[cfg(target_os = "android")]
@@ -269,7 +282,7 @@ mod backend {
 }
 
 /// 其他桌面平台不提供应用凭据存储，保持编译兼容并返回不可用。
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
 mod backend {
     use super::CredentialError;
 
@@ -290,5 +303,49 @@ mod backend {
     /// 删除凭据在未支持的平台返回不可用。
     pub(super) fn delete(_service: &str, _account: &str) -> Result<(), CredentialError> {
         Err(CredentialError::Unavailable)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// 在独立 D-Bus 会话中验证语音和同步密钥的往返、替换与隔离。
+    #[test]
+    #[ignore = "需要独立的 D-Bus 会话和临时 Secret Service 存储"]
+    fn isolated_secret_service_round_trip() {
+        assert_eq!(
+            std::env::var("BEIDANCI_TEST_SECRET_SERVICE").as_deref(),
+            Ok("1"),
+            "请在使用临时 Secret Service 存储的独立 D-Bus 会话中运行"
+        );
+        let account = format!("isolated-test-{}", uuid::Uuid::new_v4());
+        assert_eq!(
+            backend::read(SPEECH_SERVICE, &account),
+            Err(CredentialError::NotFound)
+        );
+
+        speech_write(&account, "语音测试密钥").unwrap();
+        assert_eq!(speech_read(&account).unwrap(), "语音测试密钥");
+        assert_eq!(
+            backend::read(SYNC_SERVICE, &account),
+            Err(CredentialError::NotFound)
+        );
+
+        sync_write(&account, "同步测试密钥").unwrap();
+        speech_write(&account, "替换后的测试密钥").unwrap();
+        assert_eq!(speech_read(&account).unwrap(), "替换后的测试密钥");
+        speech_delete(&account).unwrap();
+        speech_delete(&account).unwrap();
+        assert_eq!(
+            backend::read(SPEECH_SERVICE, &account),
+            Err(CredentialError::NotFound)
+        );
+        assert_eq!(sync_read(&account).unwrap(), "同步测试密钥");
+        sync_delete(&account).unwrap();
+        assert_eq!(
+            backend::read(SYNC_SERVICE, &account),
+            Err(CredentialError::NotFound)
+        );
     }
 }

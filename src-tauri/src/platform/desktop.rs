@@ -18,7 +18,22 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
 
 /// 在桌面启动阶段创建托盘并注册唤起窗口的全局快捷键。
 pub fn setup<R: Runtime>(app: &mut tauri::App<R>) -> tauri::Result<()> {
+    #[cfg(not(target_os = "linux"))]
     create_tray(app)?;
+    #[cfg(target_os = "linux")]
+    if let Err(error) = create_tray(app) {
+        // Linux 的关闭入口独立于托盘，桌面没有托盘服务时也能继续学习。
+        eprintln!("无法创建拾词托盘：{error}");
+    }
+    // 快捷键插件仅支持 X11，在 Wayland 下即便注册返回成功也无法全局唤起窗口。
+    #[cfg(target_os = "linux")]
+    if std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland")
+        || std::env::var_os("WAYLAND_DISPLAY").is_some()
+        || std::env::var_os("DISPLAY").is_none()
+    {
+        app.manage(Hotkey(false));
+        return Ok(());
+    }
     let registered = app
         .global_shortcut()
         .on_shortcut("Ctrl+Alt+B", |app, _, event| {
@@ -30,15 +45,36 @@ pub fn setup<R: Runtime>(app: &mut tauri::App<R>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 桌面窗口关闭时隐藏到托盘，保留题面并通知前端暂停。
+/// Linux 关闭窗口时交给前端保存现场，其他桌面继续收起到托盘。
 pub fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
-    // 收起窗口时保留题面，托盘菜单仍可显式退出进程。
     if let WindowEvent::CloseRequested { api, .. } = event {
+        #[cfg(target_os = "linux")]
+        {
+            api.prevent_close();
+            request_exit(window.app_handle());
+        }
+        #[cfg(not(target_os = "linux"))]
         if window.hide().is_ok() {
             api.prevent_close();
             let _ = window.emit("study-visible", false);
             let _ = window.emit("sync-trigger", "hide");
         }
+    }
+}
+
+/// 前端就绪后等待其保存学习现场；启动阶段可以立即退出。
+fn request_exit<R: Runtime>(app: &AppHandle<R>) {
+    let ready = app
+        .state::<ExitHandler>()
+        .0
+        .load(std::sync::atomic::Ordering::Acquire);
+    if !ready {
+        app.exit(0);
+    } else if let Err(error) = app.emit_to("main", "sync-trigger", "exit") {
+        // Linux 关闭窗口也经过这里，通知失败时保留窗口和未提交的拼写。
+        eprintln!("无法请求拾词退出：{error}");
+        #[cfg(not(target_os = "linux"))]
+        app.exit(0);
     }
 }
 
@@ -75,7 +111,7 @@ fn activate<R: Runtime>(app: &AppHandle<R>, toggle: bool) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 托盘左键快速切换，右键菜单提供完整退出入口。
+/// 托盘菜单提供打开和退出入口，支持点击事件的平台还可用左键切换窗口。
 fn create_tray<R: Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "打开拾词", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出拾词", true, None::<&str>)?;
@@ -89,15 +125,7 @@ fn create_tray<R: Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
             "show" => {
                 let _ = activate(app, false);
             }
-            "quit" => {
-                let ready = app
-                    .state::<ExitHandler>()
-                    .0
-                    .load(std::sync::atomic::Ordering::Acquire);
-                if !ready || app.emit_to("main", "sync-trigger", "exit").is_err() {
-                    app.exit(0);
-                }
-            }
+            "quit" => request_exit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
