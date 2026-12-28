@@ -84,29 +84,35 @@ export function isDue(progress: Progress, now: number) {
   return progress.due <= now
 }
 
-/** 按组容量选取未学新词或已到期复习词，两者都跳过熟词。 */
-export function startSession(data: TaskData, mode: Mode, mastered: string[], now: number): Session {
-  const masteredKeys = new Set(mastered)
-  const available = data.words.map(word => word.key).filter(key => !masteredKeys.has(key))
+/** 开组与扩组共用候选顺序和初始题型，扩组时同时排除已经入队的词。 */
+function selectItems(data: TaskData, mode: Mode, excluded: ReadonlySet<string>, now: number, limit: number): Session['queue'] {
+  const available = data.words.map(word => word.key).filter(key => !excluded.has(key))
   let keys: string[]
 
   if (mode === 'learn') {
     const candidates = available.filter(key => !getProgress(data, key))
     const ordered = data.task.random ? shuffle(candidates, now + data.task.id) : candidates
-    keys = ordered.slice(0, data.task.batch)
+    keys = ordered.slice(0, limit)
   } else {
     const availableKeys = new Set(available)
     keys = Object.entries(data.progress)
       .filter(([key, progress]) => availableKeys.has(key) && isDue(progress, now))
       .sort(([, left], [, right]) => left.due - right.due)
-      .slice(0, data.task.batch)
+      .slice(0, limit)
       .map(([key]) => key)
   }
 
+  return keys.map(key => ({ key, stage: mode === 'learn' ? 'choice' : 'review', attempts: 0, grade: Rating.Easy }))
+}
+
+/** 按组容量选取未学新词或已到期复习词，两者都跳过熟词。 */
+export function startSession(data: TaskData, mode: Mode, mastered: string[], now: number): Session {
+  const queue = selectItems(data, mode, new Set(mastered), now, data.task.batch)
   return prepare(data, {
     mode,
-    total: keys.length,
-    queue: keys.map(key => ({ key, stage: mode === 'learn' ? 'choice' : 'review', attempts: 0, grade: Rating.Easy })),
+    batch: data.task.batch,
+    total: queue.length,
+    queue,
     finished: 0,
     mistakes: [],
     marked: 0,
@@ -164,6 +170,7 @@ export function answer(data: TaskData, session: Session, grade: Grade, now: numb
   }
 
   if (complete) {
+    outcome.session.processedKeys = [...(session.processedKeys ?? []), current.key]
     outcome.progress = schedule(getProgress(data, current.key), finalGrade, now)
   }
 
@@ -181,19 +188,58 @@ export function schedule(progress: Progress | undefined, grade: Grade, now: numb
 /** 标熟时从本组移除当前词，调用方负责同时保存全局标记。 */
 export function markCurrent(session: Session): Session {
   if (session.queue.length === 0) return session
-  return clearQuestion({ ...session, queue: session.queue.slice(1), marked: session.marked + 1 })
+  return filterSession(session, new Set([session.queue[0].key]))
 }
 
-/** 续学时排除跨任务熟词，复习断点也只使用目前已到期的词。 */
-export function resumeSession(data: TaskData, session: Session, mastered: ReadonlySet<string>, now: number): Session {
-  const unmarked = session.queue.filter(item => !mastered.has(item.key))
-  const queue = session.mode === 'review'
-    ? unmarked.filter(item => isDue(data.progress[item.key], now))
-    : unmarked
+/** 标熟、续学和同步统一记录移出的熟词，其他失效题目只从本组扣除。 */
+export function filterSession(session: Session, mastered: ReadonlySet<string>, eligible?: (key: string) => boolean): Session {
+  const markedKeys: string[] = []
+  const queue = session.queue.filter(({ key }) => {
+    if (!mastered.has(key)) return eligible?.(key) ?? true
+    markedKeys.push(key)
+    return false
+  })
   if (queue.length === session.queue.length) return session
 
-  // 延后到期的卡片留在复习计划里，不计入本组熟词数。
-  const marked = session.marked + session.queue.length - unmarked.length
+  const marked = session.marked + markedKeys.length
   const filtered = { ...session, queue, marked, total: session.finished + marked + queue.length }
+  if (markedKeys.length) filtered.processedKeys = [...(session.processedKeys ?? []), ...markedKeys]
   return queue[0] === session.queue[0] ? filtered : clearQuestion(filtered)
+}
+
+/** 续学先过滤熟词与未到期卡片，只有组大小变更时才调整剩余队列。 */
+export function resumeSession(
+  data: TaskData, session: Session, mastered: ReadonlySet<string>, now: number,
+  previousBatch = session.batch ?? data.task.batch,
+): Session {
+  const pending = filterSession(session, mastered, key => session.mode === 'learn' || isDue(data.progress[key], now))
+  if (!pending.queue.length) return pending
+
+  // 同步合并时没有完整词本，恢复时再按最终设置调组。旧断点可能因词量不足而少于目标。
+  const { batch } = data.task
+  if (previousBatch === batch && pending.total <= batch) return pending
+
+  const processed = pending.finished + pending.marked
+  // 旧版标熟后又取消的词可能没有留下词键，本组最多计入整个词本的词数。
+  const capacity = Math.min(batch, data.words.length)
+  let { queue, mistakes } = pending
+  if (batch < pending.total) {
+    // 已完成与已标熟合计达到目标时按实际数量结束，否则只保留队列前缀。
+    const remaining = Math.max(0, batch - processed)
+    const removed = new Set(queue.slice(remaining).map(({ key }) => key))
+    queue = queue.slice(0, remaining)
+    mistakes = mistakes.filter(key => !removed.has(key))
+  } else if (batch > previousBatch && capacity > pending.total) {
+    // 缩小未满的组时只截断，刚到期的复习词留到下一组。
+    const excluded = new Set(mastered)
+    // 复习卡可能在本组结束前再次到期，标熟也可能在熟词本中撤销。
+    for (const key of pending.processedKeys ?? []) excluded.add(key)
+    for (const { key } of queue) excluded.add(key)
+    const added = selectItems(data, pending.mode, excluded, now, capacity - pending.total)
+    if (added.length) queue = [...queue, ...added]
+  }
+
+  const resized = { ...pending, batch, queue, mistakes, total: processed + queue.length }
+  if (!queue.length) return clearQuestion(resized)
+  return queue[0] === session.queue[0] ? resized : prepare(data, resized)
 }
