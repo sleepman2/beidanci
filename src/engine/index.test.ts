@@ -279,3 +279,175 @@ describe('到期复习', () => {
     expect(startSession(data, 'learn', [], progress.due).queue).toEqual([])
   })
 })
+
+describe('调整进行中的分组', () => {
+  it('本组已复习的词再次到期后，扩组只补入其他到期词', () => {
+    const data = taskData(Array.from({ length: 13 }, (_, i) => word(`word${i}`)))
+    for (const { key } of data.words) data.progress[key] = learned(NOW)
+    const first = startSession(data, 'review', [], NOW)
+    const done = answer(data, first, Rating.Good, NOW)
+    data.progress[done.log.key] = done.progress!
+    data.task.batch = 15
+    const larger = resumeSession(data, resume(done.session), new Set(), done.progress!.due)
+    expect(larger?.queue.map(item => item.key)).toEqual(data.words.slice(1).map(word => word.key))
+    expect(larger?.total).toBe(13)
+  })
+
+  it('标熟后从熟词本移回的词留给下一组，避免重复占用本组名额', () => {
+    const data = taskData(Array.from({ length: 16 }, (_, i) => word(`word${i}`)))
+    const marked = markCurrent(startSession(data, 'learn', [], NOW))
+    data.task.batch = 15
+    const larger = resumeSession(data, resume(marked), new Set(), NOW)
+    expect(larger?.queue.map(item => item.key)).toEqual(data.words.slice(1, 15).map(word => word.key))
+    expect(startSession(data, 'learn', [], NOW).queue[0].key).toBe('word0')
+  })
+
+  it.each(['learn', 'review'] as const)('缩减 %s 时只保留队列前缀，重新补入的词从初始阶段开始', (mode) => {
+    const data = taskData(Array.from({ length: 16 }, (_, i) => word(`word${i}`)))
+    data.task.batch = 15
+    if (mode === 'review') {
+      data.progress = Object.fromEntries(data.words.map(({ key }) => [key, learned(NOW)]))
+    }
+    const initial = startSession(data, mode, [], NOW)
+    data.progress.word0 = learned(NOW + 1)
+    data.progress.word1 = learned(NOW + 1)
+    const mastered = new Set(['word2'])
+    const [head, second, third, ...rest] = initial.queue.slice(3)
+    const active: Session = {
+      ...initial,
+      queue: [head, third, second, ...rest].map(item => ['word3', 'word10'].includes(item.key)
+        ? { ...item, stage: mode === 'learn' && item.key === 'word10' ? 'recall' : item.stage, attempts: 1, grade: Rating.Again }
+        : item),
+      finished: 2,
+      marked: 1,
+      mistakes: ['word0', 'word3', 'word10'],
+      revealed: true,
+      hint: true,
+      chosen: mode === 'learn' ? 'word3' : null,
+      draft: '',
+      options: mode === 'learn' ? ['word3', 'word4'] : [],
+    }
+
+    data.task.batch = 10
+    const smaller = resumeSession(data, active, mastered, NOW)
+    expect(smaller).toEqual({
+      ...active,
+      batch: 10,
+      total: 10,
+      queue: active.queue.slice(0, 7),
+      mistakes: ['word0', 'word3'],
+    })
+    expect(active.queue).toHaveLength(12)
+    expect(active.mistakes).toEqual(['word0', 'word3', 'word10'])
+
+    data.task.batch = 15
+    const larger = resumeSession(data, smaller, mastered, NOW)
+    expect(larger).toEqual({
+      ...smaller,
+      batch: 15,
+      total: 15,
+      queue: [
+        ...active.queue.slice(0, 7),
+        ...initial.queue.slice(10),
+      ],
+    })
+  })
+
+  it.each([8, 9])('完成 %i 词再标熟 2 词达到新目标，结束会话并清空题面', (finished) => {
+    const data = taskData(Array.from({ length: 20 }, (_, i) => word(`word${i}`)))
+    data.task.batch = 15
+    const initial = startSession(data, 'learn', [], NOW)
+    const queue = initial.queue.slice(finished + 2)
+    const active = {
+      ...initial,
+      queue,
+      finished,
+      marked: 2,
+      mistakes: ['word0', queue[0].key],
+      revealed: true,
+      hint: true,
+      chosen: queue[0].key,
+      draft: 'word',
+    }
+
+    data.task.batch = 10
+    const ended = resumeSession(data, active, new Set(), NOW)
+    expect(ended).toMatchObject({
+      total: finished + 2, finished, marked: 2, queue: [], mistakes: ['word0'],
+      revealed: false, hint: false, chosen: null, draft: '', options: [],
+    })
+
+    data.task.batch = 20
+    expect(resumeSession(data, ended, new Set(), NOW)).toBe(ended)
+  })
+
+  it('扩充新词时按新配置随机抽取，跳过熟词、已学词和队列内词', () => {
+    const data = taskData(Array.from({ length: 25 }, (_, i) => word(`word${i}`)))
+    const active = { ...startSession(data, 'learn', [], NOW), revealed: true, chosen: 'word0' }
+    const mastered = new Set(['word0', 'word10'])
+    data.progress.word11 = learned(NOW)
+    data.task.batch = 20
+    data.task.random = true
+
+    const larger = resumeSession(data, active, mastered, NOW)
+    const expected = startSession(data, 'learn', [...mastered, ...active.queue.map(({ key }) => key)], NOW)
+    expect(larger).toMatchObject({
+      total: 20, marked: 1, revealed: false, chosen: null,
+      queue: [...active.queue.slice(1), ...expected.queue.slice(0, 10)],
+    })
+    expect(larger?.options).toContain('word1')
+    const keys = larger?.queue.map(({ key }) => key) ?? []
+    expect(new Set(keys).size).toBe(19)
+    expect(keys).not.toContain('word10')
+    expect(keys).not.toContain('word11')
+    expect(keys.slice(9)).not.toEqual(data.words.slice(12, 22).map(({ key }) => key))
+  })
+
+  it('复习组按实际总数补位，只追加本词本中已到期的未标熟词', () => {
+    const data = taskData([word('deferred'), word('kept'), word('exact'), word('older'), word('future'), word('known')])
+    data.progress = { deferred: learned(NOW - 1), kept: learned(NOW) }
+    const active = { ...startSession(data, 'review', [], NOW), revealed: true, hint: true }
+
+    data.task.batch = 15
+    data.task.random = true
+    data.progress = {
+      deferred: learned(NOW + 1), kept: learned(NOW),
+      exact: learned(NOW), older: learned(NOW - 20), future: learned(NOW + 1),
+      known: learned(NOW - 10), missing: learned(NOW - 30),
+    }
+    const mastered = new Set(['known'])
+    const resized = resumeSession(data, active, mastered, NOW)
+    expect(resized).toMatchObject({ total: 3, marked: 0, revealed: false, hint: false })
+    expect(resized?.queue.map(({ key }) => key)).toEqual(['kept', 'older', 'exact'])
+    expect(resized?.queue.slice(1)).toEqual([
+      { key: 'older', stage: 'review', attempts: 0, grade: Rating.Easy },
+      { key: 'exact', stage: 'review', attempts: 0, grade: Rating.Easy },
+    ])
+    expect(resumeSession(data, resized, mastered, NOW)).toBe(resized)
+  })
+
+  it('缩小未满的复习组时保留原队列，新到期的词留给下一组', () => {
+    const data = taskData()
+    data.task.batch = 15
+    data.progress = { apple: learned(NOW), pear: learned(NOW + 1) }
+    const first = startSession(data, 'review', [], NOW)
+    data.task.batch = 10
+    const smaller = resumeSession(data, first, new Set(), NOW + 1)
+    expect(smaller.queue.map(item => item.key)).toEqual(['apple'])
+    expect(smaller.total).toBe(1)
+    expect(resumeSession(data, smaller, new Set(), NOW + 2)).toBe(smaller)
+  })
+
+  it('恢复过滤清空队列时结束本组，即使还有别的复习词到期', () => {
+    const data = taskData()
+    data.progress = { apple: learned(NOW), pear: learned(NOW) }
+    const active = { ...startSession(data, 'review', [], NOW), revealed: true }
+
+    data.progress.apple = learned(NOW + 1)
+    data.progress.peach = learned(NOW)
+    data.task.batch = 20
+    expect(resumeSession(data, active, new Set(['pear']), NOW)).toMatchObject({
+      total: 1, finished: 0, marked: 1, queue: [], revealed: false,
+    })
+  })
+})

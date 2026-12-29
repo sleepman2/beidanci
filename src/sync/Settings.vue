@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { AlertCircle, Cloud, Database, GitBranch, History, Radio, RotateCcw, Save, Unlink } from 'lucide-vue-next'
 import type { Config, SettingsState } from './types'
-import { isAndroid, isMobile } from '../platform'
+import { isAndroid, isLinux, isMobile } from '../platform'
 
 const props = defineProps<{
   /** 主线程提供的同步状态快照。 */
@@ -62,8 +62,8 @@ const switches = isMobile ? [
   { key: 'hide', label: '进入后台时同步', hint: '先保存本机进度，再尝试同步。' },
 ] as const : [
   { key: 'startup', label: '启动时同步', hint: '打开应用并进入首页后自动同步。' },
-  { key: 'show', label: '显示窗口时同步', hint: '从托盘重新打开隐藏的窗口时自动同步。' },
-  { key: 'hide', label: '收起时同步', hint: '窗口收起到托盘后自动同步。' },
+  { key: 'show', label: '显示窗口时同步', hint: '重新打开隐藏的窗口时自动同步。' },
+  { key: 'hide', label: '收起时同步', hint: isLinux ? '用快捷键或 beidanci --toggle 隐藏窗口后自动同步。' : '窗口收起到托盘后自动同步。' },
   { key: 'exit', label: '退出前同步', hint: '退出应用前先同步，失败时可重试或直接退出。' },
 ] as const
 
@@ -333,7 +333,7 @@ const lastSyncText = computed(() => props.state.lastSync === null ? '尚未同�
       <p v-if="isAndroid" class="secret-note">凭据经 Android 密钥库保护，仅保存在本机。</p>
       <p v-else class="secret-note"><AlertCircle :size="15" aria-hidden="true" />{{ draft.kind === 'git'
         ? '需要本机安装 Git。HTTPS 使用已保存的系统 Git 凭据。SSH 使用本机密钥，需事先信任主机。测试连接只读。'
-        : '密钥保存在 Windows 凭据管理器中。' }}</p>
+        : isLinux ? '密钥保存在系统密钥环（Secret Service）中。' : '密钥保存在 Windows 凭据管理器中。' }}</p>
 
       <div class="switch-group">
         <div class="switch-head">

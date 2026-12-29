@@ -402,6 +402,18 @@ pub(super) fn needs_secret(config: &Config) -> bool {
     cfg!(target_os = "android") || config.kind != "git"
 }
 
+/// Linux 刷新状态时只查保存记录，避免密钥环锁定时反复要求解锁或误报密钥丢失。
+pub(super) fn has_secret(conn: &Connection, config: &Config) -> Result<bool, String> {
+    if !needs_secret(config) {
+        return Ok(false);
+    }
+    #[cfg(target_os = "linux")]
+    return Ok(reference(conn)?
+        .is_some_and(|(target, slot)| target == config.target() && !slot.is_empty()));
+    #[cfg(not(target_os = "linux"))]
+    Ok(resolve(conn, config, "").is_ok())
+}
+
 /// 仅对同一规范化目标复用密钥。WebDAV 密码可含空格和非 ASCII 字符。
 pub fn resolve(conn: &Connection, config: &Config, secret: &str) -> Result<String, String> {
     if !needs_secret(config) {
@@ -552,6 +564,26 @@ pub fn disconnect(conn: &mut Connection) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 状态刷新无需打开密钥环，只有同一目标且有槽位才显示已保存。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn saved_secret_status_uses_the_matching_slot() {
+        let conn = Connection::open_in_memory().unwrap();
+        let mut config = Config::default();
+        assert!(!has_secret(&conn, &config).unwrap());
+        conn.execute(
+            "INSERT INTO sync_settings(id,config,target,slot) VALUES(1,'{}',?1,'slot')",
+            [config.target()],
+        )
+        .unwrap();
+        assert!(has_secret(&conn, &config).unwrap());
+        config.path.push_str("/other");
+        assert!(!has_secret(&conn, &config).unwrap());
+        conn.execute("UPDATE sync_settings SET slot=''", [])
+            .unwrap();
+        assert!(!has_secret(&conn, &Config::default()).unwrap());
+    }
 
     /// 仅手动运行，使用随机目标验证真实 Windows 凭据生命周期。
     #[cfg(target_os = "windows")]

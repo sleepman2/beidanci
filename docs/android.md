@@ -11,12 +11,12 @@ npm ci
 npm run android:build
 $adb = 'D:\Develop\tools\Android\Sdk\platform-tools\adb.exe'
 & $adb devices -l
-& $adb -s '<设备序列号>' install -r release/0.2.7/beidanci-full-android-debug.apk
+& $adb -s '<设备序列号>' install -r release/0.2.8/beidanci-full-android-debug.apk
 ```
 
 将 `<设备序列号>` 换成第一列的设备标识。安装后可断开 USB，从桌面打开拾词。`npm run android:dev` 用于连接开发服务器。调试包用本机调试证书签名，覆盖安装需要相同的签名。版本目录由 `src-tauri/tauri.conf.json` 的版本号决定。
 
-本机 SDK 位于 `D:\Develop\tools\Android\Sdk`。`scripts/android.mjs` 在子进程中选择以下工具，其他机器可以设置 `ANDROID_HOME`、`NDK_HOME`、`RUSTUP_HOME`、`GRADLE_USER_HOME` 和 `BEIDANCI_OPENSSL_ROOT`。
+默认 SDK 目录为 `D:\Develop\tools\Android\Sdk`。`scripts/android.mjs` 在子进程中选择以下工具，其他机器可以设置 `ANDROID_HOME`、`NDK_HOME`、`RUSTUP_HOME`、`GRADLE_USER_HOME` 和 `BEIDANCI_OPENSSL_ROOT`。
 
 - Android SDK Platform 36 和 37.0、Build Tools 35/36/37、Platform Tools、NDK 28.2.13676358、CMake 3.22.1。本轮使用 JDK 17，Gradle Wrapper 9.9.2。构建缓存位于 `D:\Develop\tools\Android\Gradle`。
 - 本机用 `D:\Develop\tools\Android\Rust` 下的独立 Rust MSVC 工具链。使用已有 rustup 时，运行 `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`。
@@ -24,7 +24,7 @@ $adb = 'D:\Develop\tools\Android\Sdk\platform-tools\adb.exe'
 
 ### 在其他 Windows 构建机准备 OpenSSL
 
-执行 `cargo fetch --locked --manifest-path src-tauri/Cargo.toml`，从 Cargo 缓存的 `openssl-src-400.1.0+4.1.0/openssl` 为每个目标分别复制一份源文件到上述目标目录。准备带标准模块的 Perl，将 NDK 的 `toolchains\llvm\prebuilt\windows-x86_64\bin` 和 `prebuilt\windows-x86_64\bin` 放在当前终端 PATH 前面。每个目录单独运行以下命令，按表替换前两个变量。
+执行 `cargo fetch --locked --manifest-path src-tauri/Cargo.toml`，从 Cargo 缓存的 `openssl-src-400.1.0+4.1.0/openssl` 为每个目标分别复制一份源文件到上述目标目录。在 MSYS2 的 MSYS 终端中安装 Perl 和 GNU Make，将 NDK 的 `toolchains/llvm/prebuilt/windows-x86_64/bin` 放在 PATH 前面。每个目录单独运行以下命令，按表替换前两个变量。
 
 | Rust 目标 | OpenSSL 平台 | Clang 目标 |
 | --- | --- | --- |
@@ -32,14 +32,12 @@ $adb = 'D:\Develop\tools\Android\Sdk\platform-tools\adb.exe'
 | armv7-linux-androideabi | linux-armv4 | armv7a-linux-androideabi24 |
 | x86_64-linux-android | linux-x86_64 | x86_64-linux-android24 |
 
-```powershell
-$sslPlatform = 'linux-aarch64'
-$clangTarget = 'aarch64-linux-android24'
-$env:CC = 'clang'
-$env:AR = 'llvm-ar'
-$env:RANLIB = 'llvm-ranlib'
-perl ./Configure $sslPlatform --prefix=/usr/local --openssldir=/etc/ssl no-shared no-module no-tests no-comp no-zlib no-zlib-dynamic --libdir=lib -O2 -DANDROID -ffunction-sections -fdata-sections -fPIC "--target=$clangTarget"
-make PERL=perl -j6 build_libs
+```bash
+ssl_platform=linux-aarch64
+clang_target=aarch64-linux-android24
+export CC=clang AR=llvm-ar RANLIB=llvm-ranlib
+perl ./Configure "$ssl_platform" --prefix=/usr/local --openssldir=/etc/ssl no-shared no-module no-tests no-comp no-zlib no-zlib-dynamic --libdir=lib -O2 -DANDROID -ffunction-sections -fdata-sections -fPIC "--target=$clang_target"
+make -j6 build_libs
 ```
 
 ## 使用与数据
@@ -57,8 +55,9 @@ make PERL=perl -j6 build_libs
 | 启动和数据 | `src-tauri/src/main.rs` 调用 `lib.rs::run`。移动入口由 Tauri 导出。SQLite 仍使用 `app_local_data_dir()/vocabulary.db` 和 `storage::init`。同步及答题 IPC 保持原参数和返回值。 |
 | Windows | `tauri.conf.json` 保留 `app.beidanci.desktop` 和 `%LOCALAPPDATA%\app.beidanci.desktop`。`platform/desktop.rs` 管理托盘、窗口、快捷键与单实例。`npm run release` 构建完整版和精简版。 |
 | Android | `tauri.android.conf.json`、`capabilities/android.json`、`gen/android` 负责包名 `app.beidanci.android`、权限、Gradle 和原生入口。`MainActivity.kt` 处理导航栏、键盘与返回操作。`CredentialPlugin.kt` 连接 `platform/credentials`。`sync/git_mobile.rs` 负责 Git。 |
-| macOS、Linux | 接入时添加对应 Tauri 配置和桌面权限，逐项验证窗口、托盘、快捷键、签名及打包。在凭据模块分别接入 Keychain 和 Secret Service，检查系统 Git 可用性。 |
+| Linux | `tauri.linux.conf.json` 配置 Debian 安装包。`platform/desktop.rs` 管理窗口、托盘、快捷键与单实例，`platform/credentials/linux.rs` 访问 Secret Service。 |
+| macOS | 接入时添加对应 Tauri 配置，接入 Keychain，并验证桌面权限、窗口、托盘、快捷键、签名、打包和系统 Git。 |
 | iOS | 在 macOS 上生成 iOS 工程，补 `tauri.ios.conf.json`、移动权限、签名与文件选择测试。复用移动入口，接入 Keychain 和 iOS 可用的 Git 传输，调整相应的 Cargo 条件与表单。 |
 | HarmonyOS NEXT | 接入时创建 ArkTS/ArkUI 工程和权限配置，用原生桥接调用提取出的 Rust 学习与存储逻辑。按现有 IPC 语义映射页面请求，单独适配文件、生命周期、沙箱目录、凭据与联网能力。 |
 
-四个后续平台仅记录接入位置，实际工程和设备验收在各平台接入时完成。
+macOS、iOS 和 HarmonyOS NEXT 的实际工程和设备验收在各平台接入时完成。

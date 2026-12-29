@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
-import { schedule } from '../engine'
+import { answer, resumeSession, schedule, startSession } from '../engine'
+import type { TaskData } from '../model'
 import { merge, type Snapshot, type SyncLog, type SyncTask } from './merge'
 
 /** 共同基线保留一组尚未提交的拼写题。 */
@@ -100,6 +101,36 @@ it('并发修改同一份拼写草稿必须提示选择，独立设置仍然合�
   expect(merge(...args, 'remote').snapshot.tasks[0]).toMatchObject({
     batch: 20, random: true, learn: { draft: 'appl' },
   })
+})
+
+it.each([[20, 10], [10, 20]])('一端将每组 %i 改为 %i，另一端刚作答，续学时同时采用新目标和最新题面', (before, after) => {
+  const data: TaskData = {
+    task: { id: 1, name: '晨读', book: '常用词', batch: before, spelling: false, random: false },
+    words: Array.from({ length: 20 }, (_, i) => ({
+      key: 'word' + i, word: 'word' + i, meaning: '词' + i, phonetic: '', uk: '',
+      sentences: [], phrases: [], mnemonic: '', definition: '',
+    })),
+    version: 0, progress: {}, learn: null, review: null,
+  }
+  const now = Date.UTC(2026, 11, 28)
+  const first = startSession(data, 'learn', [], now)
+  const base = snapshot({ ...task(), batch: before, learn: first })
+  const edited = structuredClone(base)
+  const studied = structuredClone(base)
+  const next = answer(data, first, 3, now)
+  studied.tasks[0].learn = next.session
+  studied.tasks[0].logs = [{ ...next.log, uid: 'first' }]
+  data.task.batch = after
+  edited.tasks[0].batch = after
+  edited.tasks[0].learn = resumeSession(data, first, new Set(), now)
+
+  const merged = merge(base, edited, studied).snapshot.tasks[0]
+  expect(merged.batch).toBe(after)
+  const resumed = resumeSession(data, merged.learn!, new Set(), now)
+  expect(resumed.total).toBe(after)
+  expect(resumed.queue[0]).toEqual(next.session.queue[0])
+  expect(resumed.queue.find(item => item.key === 'word0')?.stage).toBe('recall')
+  expect(resumeSession(data, resumed, new Set(), now)).toBe(resumed)
 })
 
 it('恢复早期版本遇到离线学习时选择完整任务，避免旧卡片再次生效', () => {

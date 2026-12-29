@@ -271,6 +271,170 @@ fn rejects_duplicate_and_stale_steps_across_connections() {
     assert_eq!(saved["version"], version + 1);
 }
 
+/// 整组设置与两个断点一起保存，重开后仍能恢复原题面和结算记录。
+#[test]
+fn reopens_resized_task_and_both_sessions() {
+    let db = TestDb::new("resize-reopen");
+    let mut conn = db.connect();
+    let id = create_task_in(
+        &mut conn,
+        form("原任务"),
+        "初中",
+        &[word("Apple"), word("Pear"), word("Bird")],
+    )
+    .unwrap();
+    let mut learn = session("learn", "pear");
+    learn["total"] = json!(11);
+    learn["finished"] = json!(9);
+    learn["processedKeys"] = json!(["apple"]);
+    learn["queue"]
+        .as_array_mut()
+        .unwrap()
+        .push(session("learn", "bird")["queue"][0].clone());
+    let mut answer = completed(id, "apple", now_ms());
+    answer["session"] = learn.clone();
+    save_step_in(&mut conn, id, 0, answer.clone()).unwrap();
+
+    let mut review = session("review", "apple");
+    review["total"] = json!(11);
+    review["finished"] = json!(9);
+    review["marked"] = json!(1);
+    save_step_in(
+        &mut conn,
+        id,
+        1,
+        json!({"mode": "review", "session": review}),
+    )
+    .unwrap();
+    let mut expected = open_task_in(&mut conn, id).unwrap();
+    learn["total"] = json!(10);
+    learn["queue"].as_array_mut().unwrap().truncate(1);
+    review["total"] = json!(10);
+    review["queue"] = json!([]);
+    let form = json!({"name": "短组", "batch": 10, "random": true, "spelling": false});
+    assert_eq!(
+        resize_task_in(
+            &mut conn,
+            id,
+            form,
+            json!({"version": 2, "learn": learn, "review": review}),
+        )
+        .unwrap(),
+        3
+    );
+    drop(conn);
+
+    let mut conn = db.connect();
+    expected["task"] = json!({"id": id, "name": "短组", "book": "初中", "batch": 10,
+        "random": true, "spelling": false});
+    expected["learn"] = learn;
+    expected["review"] = review;
+    expected["version"] = json!(3);
+    assert_eq!(open_task_in(&mut conn, id).unwrap(), expected);
+    assert_eq!(
+        overview_in(&mut conn).unwrap()["logs"],
+        json!([answer["log"]])
+    );
+}
+
+/// 无效断点和过期版本均保留原配置与两个断点，校验通过后可以用当前版本重试。
+#[test]
+fn rejects_invalid_and_stale_resizes_without_partial_writes() {
+    let db = TestDb::new("resize-conflict");
+    let mut first = db.connect();
+    let mut second = db.connect();
+    let id = create_task_in(&mut first, form("学习"), "初中", &[word("Apple")]).unwrap();
+    let before = task_snapshot_in(&mut second, id, false).unwrap();
+    let mut form = form("短组");
+    form["batch"] = json!(10);
+    let learn = session("learn", "apple");
+    let review = session("review", "apple");
+    let mut foreign = learn.clone();
+    foreign["processedKeys"] = json!(["bird"]);
+    let mut invalid_batch = review.clone();
+    invalid_batch["batch"] = json!(5);
+    for invalid in [
+        json!({"version": 0, "learn": learn, "review": invalid_batch}),
+        json!({"version": 0, "learn": foreign, "review": null}),
+        json!({"version": 0, "learn": learn}),
+        json!({"version": 0, "learn": review, "review": review}),
+        json!({"version": 0, "learn": learn, "review": session("review", "bird")}),
+    ] {
+        assert!(matches!(
+            resize_task_in(&mut second, id, form.clone(), invalid),
+            Err(Error::Invalid(_))
+        ));
+        assert_eq!(task_snapshot_in(&mut first, id, false).unwrap(), before);
+    }
+
+    save_step_in(
+        &mut first,
+        id,
+        0,
+        json!({"mode": "learn", "session": learn}),
+    )
+    .unwrap();
+    let latest = task_snapshot_in(&mut first, id, false).unwrap();
+    let resize = json!({"version": before["version"], "learn": null, "review": review});
+    assert!(matches!(
+        resize_task_in(&mut second, id, form.clone(), resize),
+        Err(Error::VersionConflict)
+    ));
+    assert_eq!(task_snapshot_in(&mut second, id, false).unwrap(), latest);
+    assert_eq!(
+        resize_task_in(
+            &mut second,
+            id,
+            form,
+            json!({"version": latest["version"], "learn": null, "review": review}),
+        )
+        .unwrap(),
+        2
+    );
+    assert!(matches!(
+        save_step_in(
+            &mut first,
+            id,
+            1,
+            json!({"mode": "learn", "session": learn})
+        ),
+        Err(Error::VersionConflict)
+    ));
+    let saved = task_snapshot_in(&mut first, id, false).unwrap();
+    assert_eq!(saved["task"]["batch"], 10);
+    assert_eq!(saved["learn"], Value::Null);
+    assert_eq!(saved["review"], review);
+    assert_eq!(saved["version"], 2);
+}
+
+/// 读取和调组非活动任务均保留当前任务，普通打开仍会切换活动任务。
+#[test]
+fn resizes_inactive_task_without_activating_it() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    init(&conn).unwrap();
+    let id = create_task_in(&mut conn, form("待编辑"), "初中", &[word("Apple")]).unwrap();
+    let active = create_task_in(&mut conn, form("当前"), "初中", &[word("Pear")]).unwrap();
+    let snapshot = task_snapshot_in(&mut conn, id, false).unwrap();
+    assert_eq!(snapshot["task"]["id"], id);
+    assert_eq!(overview_in(&mut conn).unwrap()["activeId"], active);
+
+    let mut form = form("短组");
+    form["batch"] = json!(10);
+    assert_eq!(
+        resize_task_in(
+            &mut conn,
+            id,
+            form,
+            json!({"version": snapshot["version"], "learn": null, "review": null}),
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(overview_in(&mut conn).unwrap()["activeId"], active);
+    assert_eq!(open_task_in(&mut conn, id).unwrap()["task"]["batch"], 10);
+    assert_eq!(overview_in(&mut conn).unwrap()["activeId"], id);
+}
+
 /// 在日志和进度写入后强制 SQLite 失败，验证整笔提交回滚后仍可重试。
 #[test]
 fn rolls_back_a_failed_step_and_allows_retry() {

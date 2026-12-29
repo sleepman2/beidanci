@@ -1,6 +1,6 @@
 [package]
 name = "beidanci"
-version = "0.2.7"
+version = "0.2.8"
 edition = "2021"
 description = "拾词 · 本地英语学习"
 license = "MIT"
@@ -34,6 +34,10 @@ semver = "1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# 通过加密会话访问密钥环，允许禁用持有数据库锁期间的交互式解锁。
+dbus-secret-service = { version = "4.2.1", features = ["crypto-openssl"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri = { version = "2", features = ["tray-icon"] }

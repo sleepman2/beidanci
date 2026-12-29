@@ -4,6 +4,7 @@ pub mod sync;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
@@ -11,7 +12,9 @@ use serde_json::{json, Map, Value};
 use tauri::State;
 use uuid::Uuid;
 
-use self::input::{validate_mastered_key, validate_words, TaskForm, ValidatedStep};
+use self::input::{
+    validate_mastered_key, validate_session, validate_words, Mode, Resize, TaskForm, ValidatedStep,
+};
 use crate::Database;
 
 /// 概览最多查询最近九十天的日志，毫秒单位与前端一致。
@@ -143,10 +146,18 @@ pub fn create_task(
     with_database(db, |conn| create_task_in(conn, form, &book, &words))
 }
 
-/// 修改任务设置，保留同一份词本快照和学习状态。
+/// 修改任务设置，传入调组载荷时同时保存两份断点并返回新版本。
 #[tauri::command]
-pub fn edit_task(db: State<'_, Database>, id: i64, form: Value) -> std::result::Result<(), String> {
-    with_database(db, |conn| edit_task_in(conn, id, form))
+pub fn edit_task(
+    db: State<'_, Database>,
+    id: i64,
+    form: Value,
+    resize: Option<Value>,
+) -> std::result::Result<Option<i64>, String> {
+    with_database(db, |conn| match resize {
+        Some(resize) => resize_task_in(conn, id, form, resize).map(Some),
+        None => edit_task_in(conn, id, form).map(|()| None),
+    })
 }
 
 /// 删除任务以及属于该任务的词本、进度、会话和日志。
@@ -164,10 +175,17 @@ pub fn remove_mastered(db: State<'_, Database>, key: String) -> std::result::Res
     })
 }
 
-/// 读取指定任务的持久化状态，并将其设为活动任务。
+/// 读取指定任务的持久化状态，默认将其设为活动任务。
 #[tauri::command]
-pub fn open_task(db: State<'_, Database>, id: i64) -> std::result::Result<Value, String> {
-    with_database(db, |conn| open_task_in(conn, id))
+pub fn open_task(
+    db: State<'_, Database>,
+    id: i64,
+    activate: Option<bool>,
+) -> std::result::Result<Value, String> {
+    with_database(db, |conn| match activate {
+        Some(false) => task_snapshot_in(conn, id, false),
+        _ => open_task_in(conn, id),
+    })
 }
 
 /// 根据调用方读到的版本保存一次学习操作，并返回提交后的版本。
@@ -283,7 +301,7 @@ fn create_task_in(conn: &mut Connection, form: Value, book: &str, words: &[Value
     Ok(id)
 }
 
-/// 修改任务设置，版本专门记录学习状态的提交顺序。
+/// 单独修改任务设置，沿用旧调用的返回值与版本行为。
 fn edit_task_in(conn: &Connection, id: i64, form: Value) -> Result<()> {
     let form = TaskForm::parse(form)?;
     let updated = conn.execute(
@@ -294,6 +312,43 @@ fn edit_task_in(conn: &Connection, id: i64, form: Value) -> Result<()> {
         return Err(Error::TaskMissing);
     }
     Ok(())
+}
+
+/// 调组与答题共用任务版本，避免用旧断点覆盖已提交的学习进度。
+fn resize_task_in(conn: &mut Connection, id: i64, form: Value, resize: Value) -> Result<i64> {
+    let form = TaskForm::parse(form)?;
+    let resize = Resize::parse(resize)?;
+    let mut keys = HashSet::new();
+    for (mode, session) in [(Mode::Learn, &resize.learn), (Mode::Review, &resize.review)] {
+        if !session.is_null() {
+            validate_session(session, mode, &mut keys)?;
+        }
+    }
+    let learn = (!resize.learn.is_null()).then(|| resize.learn.to_string());
+    let review = (!resize.review.is_null()).then(|| resize.review.to_string());
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let next_version = tx
+        .query_row(
+            "UPDATE tasks SET name = ?3, batch = ?4, random = ?5, spelling = ?6,
+             learn = ?7, review = ?8, version = version + 1
+             WHERE id = ?1 AND version = ?2 RETURNING version",
+            params![
+                id,
+                resize.version,
+                form.name,
+                form.batch,
+                form.random,
+                form.spelling,
+                learn,
+                review
+            ],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+        .ok_or(Error::VersionConflict)?;
+    validate_task_word_keys(&tx, id, &keys)?;
+    tx.commit()?;
+    Ok(next_version)
 }
 
 /// 通过外键按任务级联删除，重复删除同一任务仍可成功。
@@ -308,9 +363,18 @@ fn remove_mastered_in(conn: &Connection, key: &str) -> Result<()> {
     Ok(())
 }
 
-/// 在一个事务内取得任务快照并记录活动任务。
+/// 打开任务时取得快照并记录活动任务。
 fn open_task_in(conn: &mut Connection, id: i64) -> Result<Value> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    task_snapshot_in(conn, id, true)
+}
+
+/// 编辑其他任务时用读事务取得快照，保留当前活动任务。
+fn task_snapshot_in(conn: &mut Connection, id: i64, activate: bool) -> Result<Value> {
+    let tx = if activate {
+        conn.transaction_with_behavior(TransactionBehavior::Immediate)?
+    } else {
+        conn.transaction()?
+    };
     let (task, version, learn, review) = tx
         .query_row(
             "SELECT id, name, book, batch, random, spelling, version, learn, review
@@ -351,7 +415,9 @@ fn open_task_in(conn: &mut Connection, id: i64) -> Result<Value> {
         .as_deref()
         .map(serde_json::from_str::<Value>)
         .transpose()?;
-    tx.execute("UPDATE app_state SET active_id = ?1 WHERE id = 1", [id])?;
+    if activate {
+        tx.execute("UPDATE app_state SET active_id = ?1 WHERE id = 1", [id])?;
+    }
     tx.commit()?;
     Ok(
         json!({"task": task, "words": words, "progress": progress, "learn": learn,
@@ -378,20 +444,7 @@ fn save_step_in(conn: &mut Connection, id: i64, version: i64, change: Value) -> 
         .optional()?
         .ok_or(Error::VersionConflict)?;
 
-    if !step.keys.is_empty() {
-        // 将本次引用的单词一次交给 SQLite，按任务单词键索引检查归属。
-        let keys = serde_json::to_string(&step.keys)?;
-        let unknown = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM json_each(?2) AS requested
-             LEFT JOIN words ON words.task_id = ?1 AND words.word_key = requested.value
-             WHERE words.word_key IS NULL)",
-            params![id, keys],
-            |row| row.get::<_, bool>(0),
-        )?;
-        if unknown {
-            return Err(Error::Invalid("学习记录包含不属于当前任务的单词"));
-        }
-    }
+    validate_task_word_keys(&tx, id, &step.keys)?;
     if let Some(log) = change.log {
         tx.execute(
             "INSERT INTO logs (task_id, uid, at, data) VALUES (?1, ?2, ?3, ?4)",
@@ -422,4 +475,23 @@ fn save_step_in(conn: &mut Connection, id: i64, version: i64, change: Value) -> 
     }
     tx.commit()?;
     Ok(next_version)
+}
+
+/// 一次按任务单词键索引检查本次提交引用的所有单词归属。
+fn validate_task_word_keys(conn: &Connection, id: i64, keys: &HashSet<String>) -> Result<()> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let keys = serde_json::to_string(keys)?;
+    let unknown = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM json_each(?2) AS requested
+         LEFT JOIN words ON words.task_id = ?1 AND words.word_key = requested.value
+         WHERE words.word_key IS NULL)",
+        params![id, keys],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if unknown {
+        return Err(Error::Invalid("学习记录包含不属于当前任务的单词"));
+    }
+    Ok(())
 }

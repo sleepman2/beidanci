@@ -81,7 +81,9 @@ export interface Item {
 export interface Session {
   /** 当前学习类型。 */
   mode: Mode
-  /** 组建时锁定的单词数。 */
+  /** 本组上次应用的每组词数。同步可能分别选用两端的任务设置和答题断点。 */
+  batch?: number
+  /** 本组实际词数，等于已完成、已标熟和队列中的词数之和。 */
   total: number
   /** 队首是当前题。 */
   queue: Item[]
@@ -91,6 +93,8 @@ export interface Session {
   mistakes: string[]
   /** 本组标熟数。 */
   marked: number
+  /** 本组已完成或标熟的词键，旧断点仅记录数量。扩组时避免重复计入。 */
+  processedKeys?: string[]
   /** 是否已经揭示答案。 */
   revealed: boolean
   /** 是否查看提示。 */

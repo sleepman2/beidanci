@@ -282,7 +282,7 @@ impl GitRemote {
         Ok(output.stdout)
     }
 
-    /// 参数直接交给 git.exe，隔离仓库环境，保留用户设置的凭据助手和 SSH 密钥。
+    /// 参数直接交给系统 Git，隔离仓库环境，保留用户设置的凭据助手和 SSH 密钥。
     async fn run(&self, args: &[&str], input: Option<&[u8]>) -> Result<Output, String> {
         let mut command = Command::new("git");
         for (name, _) in std::env::vars_os() {
@@ -321,12 +321,14 @@ impl GitRemote {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child = command.spawn().map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
+        let mut child = command.spawn().map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound if cfg!(windows) => {
                 "找不到系统 Git，请安装 Git for Windows 并重新打开拾词。"
-            } else {
-                "无法启动系统 Git。"
             }
+            std::io::ErrorKind::NotFound => {
+                "找不到系统 Git，请安装 Git 并确保它在 PATH 中，然后重新打开拾词。"
+            }
+            _ => "无法启动系统 Git。",
         })?;
         timeout(TIMEOUT, async {
             if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
@@ -383,7 +385,7 @@ fn git_error(stderr: &[u8], fallback: &str) -> String {
         || message.contains("terminal prompts disabled")
         || message.contains("permission denied (publickey")
     {
-        "Git 认证失败，请检查系统凭据管理器或 SSH 密钥。".into()
+        "Git 认证失败，请检查系统 Git 的凭据助手或 SSH 密钥。".into()
     } else {
         fallback.into()
     }

@@ -127,8 +127,7 @@ pub async fn sync_status(db: State<'_, Database>) -> Result<Value, String> {
     let mut result = json!({"config":config, "configured":configured, "hasSecret":false,
         "pending":0, "lastSync":null, "history":[]});
     if configured {
-        result["hasSecret"] =
-            Value::Bool(settings::needs_secret(&config) && settings::resolve(&conn, &config, "").is_ok());
+        result["hasSecret"] = Value::Bool(settings::has_secret(&conn, &config)?);
         let target = config.target();
         let state = store::status(&conn, &target)?;
         result["pending"] = state["pending"].clone();

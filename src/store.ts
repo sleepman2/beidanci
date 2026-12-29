@@ -65,7 +65,7 @@ export const useLibrary = defineStore('library', () => {
 
   /** 载入指定任务并同步本地最近使用项。 */
   async function loadTask(id: number | null) {
-    data.value = id === null ? undefined : await invoke<TaskData>('open_task', { id })
+    data.value = id === null ? undefined : await readTask(id)
     overview.value = { ...overview.value, activeId: id }
     mode.value = undefined
     beforeMark.value = undefined
@@ -77,7 +77,26 @@ export const useLibrary = defineStore('library', () => {
     await loadTask(overview.value.activeId ?? overview.value.tasks[0]?.id ?? null)
   }
 
-  /** 保存设置时沿用已导入的词本和队列，新任务则一次提交完整词本。 */
+  /** 本地打开、编辑其他任务和同步恢复时，按复习日志补齐旧断点可追溯的词键。 */
+  async function readTask(id: number, activate = true): Promise<TaskData> {
+    const saved = await invoke<TaskData>('open_task', { id, activate })
+    const { review } = saved
+    if (!review?.queue.length || !review.finished ||
+        review.processedKeys?.length === review.finished + review.marked) return saved
+
+    // 日志按时间倒序排列。中间题和新词结算都不占本组复习名额。
+    const keys = new Set(review.processedKeys)
+    let remaining = review.finished
+    for (const log of overview.value.logs) {
+      if (log.taskId !== id || log.mode !== 'review' || !log.complete) continue
+      keys.add(log.key)
+      remaining--
+      if (remaining === 0) break
+    }
+    return { ...saved, review: { ...review, processedKeys: [...keys] } }
+  }
+
+  /** 调组时设置与两份断点一并提交，移出的词再次入组时从初始题型开始。 */
   function saveTask(id: number | undefined, form: TaskForm, book: string, words: Word[]) {
     return run(async () => {
       if (id === undefined) {
@@ -89,11 +108,26 @@ export const useLibrary = defineStore('library', () => {
           ...overview.value, activeId: createdId, tasks: [...overview.value.tasks, task],
         }
       } else {
-        await invoke('edit_task', { id, form })
+        // 编辑其他任务时只在需要调组的情况下读取它的学习现场。
+        const active = data.value?.task.id === id ? data.value : undefined
+        const previous = active?.task ?? overview.value.tasks.find(task => task.id === id)
+        let resize: Pick<TaskData, 'version' | 'learn' | 'review'> | undefined
+        if (previous && previous.batch !== form.batch) {
+          // 两组共用同一份待保存设置和到期时间，读取快照时保留当前活动任务。
+          const saved = active ?? await readTask(id, false)
+          const updated = { ...saved, task: { ...saved.task, ...form } }
+          const at = Date.now()
+          resize = {
+            version: saved.version,
+            learn: saved.learn && resumeSession(updated, saved.learn, mastered.value, at, saved.task.batch),
+            review: saved.review && resumeSession(updated, saved.review, mastered.value, at, saved.task.batch),
+          }
+        }
+        const version = await invoke<number | null>('edit_task', { id, form, resize })
         const tasks = overview.value.tasks.map(task => task.id === id ? { ...task, ...form } : task)
         overview.value = { ...overview.value, tasks }
-        if (data.value?.task.id === id) {
-          data.value = { ...data.value, task: { ...data.value.task, ...form } }
+        if (active) {
+          data.value = { ...active, ...resize, version: version ?? active.version, task: { ...active.task, ...form } }
         }
       }
     })

@@ -1,4 +1,4 @@
-import { clearQuestion, schedule } from '../engine'
+import { filterSession, schedule } from '../engine'
 import type { Log, Progress, Session, TaskForm, Word } from '../model'
 
 /** 日志归属由所在任务决定，本机自增编号只在 SQLite 层使用。 */
@@ -107,14 +107,12 @@ function checkpoint(base: Session | null, local: SyncTask, remote: SyncTask, mod
 /** 标熟或在另一设备完成的词退出队列。队首改变时同时清除旧题的答案和拼写。 */
 function filterQueue(session: Session | null, known: Set<string>, updated: Set<string>, task: SyncTask, source: SyncTask) {
   if (!session) return null
-  const unmarked = session.queue.filter(item => !known.has(item.key))
-  const queue = unmarked.filter(({ key }) => !updated.has(key) ||
+  const filtered = filterSession(session, known, key => !updated.has(key) ||
     // 该端已按最新卡片开始下一轮复习时，保留现场。是否到期在恢复题面时判断。
     (session.mode === 'review' && same(source.progress[key], task.progress[key])))
-  if (session.queue.length === queue.length) return session
-  const marked = session.marked + session.queue.length - unmarked.length
-  const next = { ...session, queue, marked, total: session.finished + marked + queue.length }
-  return queue[0] === session.queue[0] ? next : clearQuestion(next)
+  // 旧设备没有记录组大小，保留来源设置供拿到完整词本后判断是否需要调组。
+  if (filtered.batch === undefined && source.batch !== task.batch) return { ...filtered, batch: source.batch }
+  return filtered
 }
 
 /** 对比共同基线识别编辑和删除。人工选择只影响双方修改了同一内容的字段。 */

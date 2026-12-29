@@ -18,17 +18,40 @@ pub(super) struct TaskForm {
     pub spelling: bool,
 }
 
+/// 任务设置和断点记录的组大小使用同一组可选值。
+fn valid_batch(batch: i64) -> bool {
+    matches!(batch, 10 | 15 | 20)
+}
+
 impl TaskForm {
     /// 在进入 SQLite 前检查前端提交的任务设置。
     pub fn parse(form: Value) -> Result<Self> {
         let form: Self =
             serde_json::from_value(form).map_err(|_| Error::Invalid("任务设置格式不正确"))?;
-        if form.name.trim().is_empty() || !matches!(form.batch, 10 | 15 | 20) {
+        if form.name.trim().is_empty() || !valid_batch(form.batch) {
             return Err(Error::Invalid(
                 "任务名称不能为空，每批词数只能为 10、15 或 20",
             ));
         }
         Ok(form)
+    }
+}
+
+/// 调组时用同一任务版本提交新词和复习的完整断点。
+#[derive(Deserialize)]
+pub(super) struct Resize {
+    /// 读取两份断点时的任务版本。
+    pub version: i64,
+    /// 调整后的新词断点，显式 null 表示没有断点。
+    pub learn: Value,
+    /// 调整后的复习断点，显式 null 表示没有断点。
+    pub review: Value,
+}
+
+impl Resize {
+    /// 解析调组载荷，保留断点的原始 JSON 字段。
+    pub fn parse(value: Value) -> Result<Self> {
+        serde_json::from_value(value).map_err(|_| Error::Invalid("调组记录格式不正确"))
     }
 }
 
@@ -210,6 +233,9 @@ pub(super) fn validate_session(
     keys: &mut HashSet<String>,
 ) -> Result<()> {
     if session["mode"].as_str() != Some(mode.as_str())
+        || session
+            .get("batch")
+            .is_some_and(|batch| !batch.as_i64().is_some_and(valid_batch))
         || !["total", "finished", "marked"]
             .iter()
             .all(|field| session[*field].is_u64())
@@ -252,6 +278,18 @@ pub(super) fn validate_session(
             .as_str()
             .ok_or(Error::Invalid("错词列表缺少单词键"))?;
         keys.insert(key.to_owned());
+    }
+    // 旧断点只有完成和标熟计数，新断点还保留扩组去重需要的词键。
+    if let Some(processed) = session.get("processedKeys") {
+        let processed = processed
+            .as_array()
+            .ok_or(Error::Invalid("已处理单词列表格式不正确"))?;
+        for key in processed {
+            let key = key
+                .as_str()
+                .ok_or(Error::Invalid("已处理单词列表缺少单词键"))?;
+            keys.insert(key.to_owned());
+        }
     }
     Ok(())
 }
