@@ -2,6 +2,7 @@ mod platform;
 mod speech;
 mod storage;
 mod sync;
+mod update;
 
 use std::sync::Mutex;
 #[cfg(desktop)]
@@ -57,6 +58,7 @@ pub fn run() {
 
     let builder = builder
         .manage(sync::Pending::default())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -105,7 +107,9 @@ pub fn run() {
             speech::save_speech,
             speech::test_speech,
             speech::list_voices,
-            speech::synthesize
+            speech::synthesize,
+            update::update_check,
+            update::update_ignore
         ]);
 
     #[cfg(desktop)]

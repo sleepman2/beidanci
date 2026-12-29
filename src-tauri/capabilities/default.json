@@ -9,6 +9,8 @@
     "core:window:allow-center",
     "core:window:allow-set-always-on-top",
     "core:window:allow-minimize",
-    "core:window:allow-unmaximize"
+    "core:window:allow-unmaximize",
+    "opener:allow-open-url",
+    "opener:allow-default-urls"
   ]
 }
