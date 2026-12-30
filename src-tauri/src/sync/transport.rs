@@ -43,6 +43,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// 单次请求连同响应体读取最多等待三十秒。
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Apache 在文件修改后 1 秒内返回弱 ETag，等待略超过该窗口后再重试 GET。
+const WEAK_ETAG_RETRY_DELAY: Duration = Duration::from_millis(1100);
+
 /// 保留 RFC 3986 非保留字符，其余字节按 UTF-8 百分号编码。
 const COMPONENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -365,17 +368,28 @@ impl Remote {
     /// 读取 WebDAV 文件并要求服务端返回可用于 If-Match 的强 ETag。
     async fn webdav_get_raw(&self, key: &str) -> Result<Option<(Vec<u8>, String)>, String> {
         let url = self.webdav_file_url(key)?;
-        let response = self.webdav_send(Method::GET, url, None, None, None).await?;
-        let status = response.status();
-        if status == StatusCode::NOT_FOUND {
-            return Ok(None);
+        let mut retried_weak_etag = false;
+        loop {
+            let response = self
+                .webdav_send(Method::GET, url.clone(), None, None, None)
+                .await?;
+            let status = response.status();
+            if status == StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            if !status.is_success() {
+                return Err(webdav_status_error(status, false));
+            }
+            if !retried_weak_etag && is_weak_etag(&response) {
+                // Apache 在文件修改后 1 秒内返回弱 ETag，等待窗口结束后重试一次。
+                retried_weak_etag = true;
+                tokio::time::sleep(WEAK_ETAG_RETRY_DELAY).await;
+                continue;
+            }
+            let etag = strong_etag(&response)?;
+            let bytes = read_body_limited(response, MAX_FILE_BYTES - 1).await?;
+            return Ok(Some((bytes, etag)));
         }
-        if !status.is_success() {
-            return Err(webdav_status_error(status, false));
-        }
-        let etag = strong_etag(&response)?;
-        let bytes = read_body_limited(response, MAX_FILE_BYTES - 1).await?;
-        Ok(Some((bytes, etag)))
     }
 
     /// 以 If-None-Match 或 If-Match 发送 WebDAV 条件 PUT。
@@ -1140,6 +1154,15 @@ fn strong_etag(response: &Response) -> Result<String, String> {
         return Err("同步服务只返回了弱 ETag 或无效 ETag，无法安全条件写入。".into());
     }
     Ok(value.to_owned())
+}
+
+/// 判断响应是否明确返回弱 ETag；缺失或非法值仍由强 ETag 校验拒绝。
+fn is_weak_etag(response: &Response) -> bool {
+    response
+        .headers()
+        .get(ETAG)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("W/"))
 }
 
 /// 只接受带双引号的强 ETag，避免条件头解释为多个版本。

@@ -427,6 +427,25 @@ async fn webdav_rejects_weak_etag_large_file_and_redacts_error() {
     assert!(error.contains("HTTP 500"));
 }
 
+/// 验证 Apache 刚写入后返回的弱 ETag 会等待并重试取得强 ETag。
+#[tokio::test]
+async fn webdav_retries_weak_etag_after_write() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let server = MockServer::start(Arc::new(move |_| {
+        let call = counter.fetch_add(1, Ordering::SeqCst);
+        let etag = if call == 0 { "W/\"fresh\"" } else { "\"fresh\"" };
+        MockResponse::new(200)
+            .header("etag", etag)
+            .body(b"data".to_vec())
+    }));
+    let remote = Remote::new(webdav_config(&server.origin()), "secret".into()).unwrap();
+    let (bytes, etag) = remote.webdav_get_raw("one.json").await.unwrap().unwrap();
+    assert_eq!(bytes, b"data");
+    assert_eq!(etag, "\"fresh\"");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
 /// S3 测试期间共享的请求记录与对象状态。
 #[derive(Default)]
 struct S3State {
