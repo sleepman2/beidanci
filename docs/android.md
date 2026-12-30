@@ -16,6 +16,10 @@ $adb = 'D:\Develop\tools\Android\Sdk\platform-tools\adb.exe'
 
 将 `<设备序列号>` 换成第一列的设备标识。安装后可断开 USB，从桌面打开拾词。`npm run android:dev` 用于连接开发服务器。调试包用本机调试证书签名，覆盖安装需要相同的签名。版本目录由 `src-tauri/tauri.conf.json` 的版本号决定。
 
+标准 APK 默认内置语音，应用 ID 沿用 `app.beidanci.android`。构建脚本将公共资源写入 `assets/speech/pico-v1/`，三个 ABI 的运行库放入各自的 `lib/<ABI>/`。通用 APK 压缩原生库，安装时由系统解压匹配设备的架构。运行时通过 Android 资源管理器读取模型。构建机首次准备资源需要联网，缓存齐备后可以设置 `BEIDANCI_SPEECH_OFFLINE=1` 禁止下载。开发时可运行 `npm run android:dev -- --speech` 启用相同资源。
+
+全新安装后切到飞行模式，进入「发音设置」，确认本地语音可用并试听单词和例句。重启后验证点播、自动连播、切后台和恢复。用同一签名覆盖升级，并复测已保存的在线配置和发音模式。
+
 默认 SDK 目录为 `D:\Develop\tools\Android\Sdk`。`scripts/android.mjs` 在子进程中选择以下工具，其他机器可以设置 `ANDROID_HOME`、`NDK_HOME`、`RUSTUP_HOME`、`GRADLE_USER_HOME` 和 `BEIDANCI_OPENSSL_ROOT`。
 
 - Android SDK Platform 36 和 37.0、Build Tools 35/36/37、Platform Tools、NDK 28.2.13676358、CMake 3.22.1。本轮使用 JDK 17，Gradle Wrapper 9.9.2。构建缓存位于 `D:\Develop\tools\Android\Gradle`。
@@ -44,7 +48,8 @@ make -j6 build_libs
 
 - 「选择文件」使用系统文档选择器。Android 的 MIME 过滤会让部分 JSONL 文件变灰，因此允许浏览所有文件。选择后使用原来的 `File.text()` 和 `parseBook` 校验内容。只授予所选文件的读取权限。
 - 学习时，点「继续」提交本次选择。回到前台继续当前题，强制停止后从首页点「继续学习」恢复已提交进度。关闭弹窗、退出学习、返回首页和从首页退到后台均可使用系统返回操作。
-- 发音沿用设置中的语音服务和本机缓存。首次合成需要可访问的服务。WebDAV 和 S3 使用原有的 ETag、条件写入和冲突检查。自动同步可以选择启动、进入后台和返回前台。系统强制停止进程时以本地已提交的数据为准。
+- 本地离线发音使用随包的英文模型和内存缓存。高级在线发音使用设置中的语音服务与本机 MP3 缓存，首次合成需要能访问该服务。
+- WebDAV 和 S3 使用原有的 ETag、条件写入和冲突检查。自动同步可以选择启动、进入后台和返回前台。系统强制停止进程时以本地已提交的数据为准。
 - Git HTTPS 输入账号和令牌。SSH 使用带用户名的克隆地址、私钥、可选口令，以及从服务器管理员或服务商核实的 `SHA256:…` 主机指纹。支持 `ssh://git@host/path` 和 `git@host:path`。私钥用于进程内认证。AndroidKeyStore 保护加密密钥，凭据密文写入应用私有的 `noBackupFilesDir`。Windows Git 继续使用系统 Git。
 
 ## 平台接入位置

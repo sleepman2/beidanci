@@ -231,7 +231,13 @@ dependencies = [
  "flate2",
  "git2",
  "hmac",
+ "jni",
  "keyring",
+ "libloading",
+ "ndk",
+ "ndk-context",
+ "ndk-sys",
+ "ort-sys",
  "percent-encoding",
  "reqwest 0.12.28",
  "rusqlite",
@@ -2666,6 +2672,15 @@ checksum = "7e27344bab6bd370563c941d3bc338c1af8c6b93245abbe4a9a75f7c03a8c41f"
 dependencies = [
  "futures-core",
  "pin-project-lite",
+]
+
+[[package]]
+name = "ort-sys"
+version = "2.0.0-rc.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2aba9f5c7c479925205799216e7e5d07cc1d4fa76ea8058c60a9a30f6a4e890"
+dependencies = [
+ "pkg-config",
 ]
 
 [[package]]

@@ -30,7 +30,8 @@ fn exit_ready(handler: tauri::State<'_, ExitHandler>) {
 /// 已保存现场并完成同步，或用户决定带着待同步记录退出。
 #[cfg(desktop)]
 #[tauri::command]
-fn finish_exit(app: AppHandle) {
+async fn finish_exit(app: AppHandle) {
+    speech::local::shutdown().await;
     app.exit(0);
 }
 
@@ -60,7 +61,14 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            let conn = rusqlite::Connection::open(dir.join("vocabulary.db"))?;
+            // 只定位离线资源。首次点播在工作线程校验模型并创建会话。
+            #[cfg(desktop)]
+            let resources = app.path().resource_dir().ok();
+            #[cfg(not(desktop))]
+            let resources: Option<std::path::PathBuf> = None;
+            let bundled = speech::local::pack::init(&dir, resources.as_deref());
+            let mut conn = rusqlite::Connection::open(dir.join("vocabulary.db"))?;
+            speech::initialize_bundled_mode(&mut conn, bundled)?;
             storage::init(&conn)?;
             // 旧版仅限制条数，首次升级时也要收紧音频预算。缓存表尚未创建时可直接继续。
             let _ = speech::trim_cache(&conn);

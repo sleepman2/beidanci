@@ -97,7 +97,7 @@ npm run dev
 
 数据库会在首次启动时自动创建。调试会直接读写本机实际学习数据，如需保留现有进度，请先退出应用并备份该文件。
 
-Edge TTS 是可选功能，不影响本地启动和学词功能。需要调试发音时，在应用“语音设置”中配置兼容 `/v1/audio/speech` 的服务地址、音色和鉴权信息。
+发音是可选功能。在「发音设置」选择本地或在线引擎。离线调试先[准备语音组件](#构建离线语音组件)。高级在线调试需要兼容 `/v1/audio/speech` 的服务地址、音色和鉴权信息。
 
 开发完整版词库时，将 [kajweb/dict 对应快照](https://github.com/kajweb/dict/archive/3992bcb94c800a2fd38a9fd6ff95b2353e755363.zip) 保存为 `reference/dict-master.zip`。开发模式检测到该压缩包时会启用内置词库；精简版和普通前端测试不需要它。
 
@@ -214,4 +214,22 @@ npm run release:full
 npm run release:lite
 ```
 
-产物位于 `release/<版本号>/`。Windows 生成安装程序和独立运行压缩包，Linux 生成 `beidanci-full-x64.deb` 和 `beidanci-lite-x64.deb`。直接运行 `npm run tauri build` 默认生成精简版。
+产物位于 `release/<版本号>/`。Windows 生成安装程序和独立运行压缩包，Linux 生成 `beidanci-full-x64.deb` 和 `beidanci-lite-x64.deb`。发布脚本以 Python 3 准备内置离线语音。Windows 构建机需安装包含 x64 可再发行 DLL 的 MSVC 工具，NSIS 和便携 ZIP 都随包提供语音运行库所需的 Visual C++ DLL。可通过 `VCToolsRedistDir` 指定 MSVC 可再发行目录。用 `BEIDANCI_RELEASE_DIR` 可将候选产物归档到独立目录。直接调用 Tauri CLI 适合构建和调试界面，正式交付使用上述发布入口。
+
+### 构建离线语音组件
+
+桌面和 Android 发布脚本调用 [speech-pack.py](../scripts/speech-pack.py)，从 `release/.speech-cache` 准备并校验模型、声线、词典、推理库和许可。首次缺少缓存时会下载固定版本的输入。缓存齐全后设置 `BEIDANCI_SPEECH_OFFLINE=1` 可禁止下载语音资源。可信摘要与程序共用 [pico.json](../src-tauri/src/speech/local/pico.json)，随包的 `manifest.json` 记录语音资源的来源、许可证和变换。桌面端从应用资源目录下的 `bundled-speech/pico-v1` 读取，Android 从 APK 读取。
+
+~~~powershell
+python scripts/speech-pack.py windows
+python scripts/speech-pack.py windows --offline --makensis 'C:\工具\NSIS\makensis.exe'
+python scripts/speech-pack.py linux
+python scripts/speech-pack.py android
+npm run android:build
+~~~
+
+单独调用 `speech-pack.py` 用于维护旧版组件和复验历史候选，会替换该平台的组件目录。Windows 的第二条使用本机 NSIS 编译器绝对路径生成组件安装程序。Linux 主机用 `python3`。Android 标准 APK 由 [Android 发布入口](android.md#构建与安装)生成。
+
+桌面组件位于 `release/<版本号>/speech-windows` 或 `speech-linux`。将 ZIP 里的 `speech/pico-v1` 放到程序或应用本地数据目录下，便携目录优先。Windows 需 WebView2 与 x64 Visual C++ 运行库。安装程序支持安装、回退和停用。升级中断后，程序仅在活动目录缺失时读取暂存区的旧包，重新运行维护程序可完成恢复。Linux 的手动切换步骤见 ZIP 中的 `INSTALL.txt`。退出应用后操作组件。
+
+内置资源可用时，全新的学习数据库初始化为离线模式。升级的数据库沿用已保存模式及在线端点和凭据引用。版本号保存在当前连接的临时表中。本地 WAV 只驻留内存。恢复旧程序前注意它仍按保留的在线地址派发，详见[降级说明](tts/README.md#回退有问题的版本)。[验收记录](tts/acceptance.md)列出测试覆盖和缺口。

@@ -17,6 +17,15 @@ val tauriProperties = Properties().apply {
 android {
     compileSdk = 37
     namespace = "app.beidanci.android"
+    // 通用 APK 同时携带三种架构，压缩后只由安装器展开本机需要的原生库。
+    packaging.jniLibs.useLegacyPackaging = true
+    // 发布入口将模型作为公共资源打入 APK，系统为设备选择匹配的原生库。
+    providers.environmentVariable("BEIDANCI_SPEECH_DIR").orNull?.let { pack ->
+        sourceSets.getByName("main") {
+            assets.srcDir(file("$pack/assets"))
+            jniLibs.srcDir(file("$pack/jniLibs"))
+        }
+    }
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "app.beidanci.android"

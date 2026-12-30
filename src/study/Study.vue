@@ -5,11 +5,8 @@ import {
   Eye, Lightbulb, LoaderCircle, RotateCcw, Star, Volume2, X,
 } from 'lucide-vue-next'
 import type { Grade, Session, Stage, TaskData } from '../model'
-import { preload, speak, speechError, stopSpeech, waitingKind, type Utterance } from '../speech'
+import { PRELOAD_POSITIONS, preload, speak, speechError, stopSpeech, waitingKind, type Utterance } from '../speech'
 import { isMobile } from '../platform'
-
-/** 当前题加后四题，按队列位置限制预取范围。 */
-const PRELOAD_POSITIONS = 5
 
 const props = defineProps<{
   /** 提供当前任务的单词及详情。 */
@@ -178,7 +175,7 @@ async function play(kind: Utterance['kind'], automatic = false): Promise<boolean
   const text = kind === 'word' ? word.value?.word : sentence.value?.en
   if (!text?.trim()) return false
   audioError.value = ''
-  const task = speak(text, kind, automatic)
+  const task = speak(text, kind, automatic, kind === 'word' ? word.value?.phonetic : undefined)
   if (kind === 'word') wordPlayback = task
   try {
     return await task
@@ -312,17 +309,9 @@ watch([questionId, showsEnglish, visibleSentence], async ([id, visible, example]
   if (!stale && example) await play('sentence', true)
 }, { immediate: true })
 
-/** 只准备各题的单词和首条有效英文例句，其他例句在实际朗读时请求。 */
-watch(() => props.session.queue.slice(0, PRELOAD_POSITIONS).map(item => wordsByKey.value.get(item.key)), entries => {
-  const items: Utterance[] = []
-  for (const entry of entries) {
-    if (!entry) continue
-    items.push({ text: entry.word, kind: 'word' })
-    const first = entry.sentences.find(sentence => sentence.en.trim())
-    if (first) items.push({ text: first.en, kind: 'sentence' })
-  }
-  preload(items)
-}, { immediate: true })
+/** 保留题位及词头音标，由语音队列按引擎截取窗口并挑选首条例句。 */
+watch(() => props.session.queue.slice(0, PRELOAD_POSITIONS).map(item => wordsByKey.value.get(item.key)),
+  entries => preload(entries), { immediate: true })
 
 onMounted(() => {
   window.addEventListener('keydown', handleKey)
@@ -332,8 +321,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKey)
   // 卸载时取消所有播放意图并清空预加载需求，旧请求完成后不会再触发界面或续播。
-  stopSpeech()
   preload([])
+  stopSpeech()
 })
 </script>
 

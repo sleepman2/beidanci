@@ -11,7 +11,7 @@ import Study from './study/Study.vue'
 import Settings from './speech/Settings.vue'
 import SyncSettings from './sync/Settings.vue'
 import { useSync, type Trigger } from './sync'
-import { setStudyVisible, stopSpeech } from './speech'
+import { preload, setStudyVisible, stopSpeech } from './speech'
 import ThemeSettings from './themes/Settings.vue'
 import { cssVariables, useAppearance } from './themes'
 import { useLibrary } from './store'
@@ -111,8 +111,8 @@ const lifecycleListeners: Array<Promise<() => void>> = isMobile
 
 /** 进入后台前暂停发音并保存草稿，已配置且开启开关时同时尝试同步。 */
 function suspendMobile() {
-  stopSpeech()
   setStudyVisible(false)
+  stopSpeech()
   syncTime()
   void cloud.trigger('hide').catch(cloud.report)
 }
@@ -197,6 +197,8 @@ onMounted(async () => {
   if (!isMobile) await desktop.show()
 })
 onUnmounted(() => {
+  preload([])
+  stopSpeech()
   cloud.dispose()
   stopViewport?.()
   if (isAndroid) window.removeEventListener('beidanci-back', handleBack)

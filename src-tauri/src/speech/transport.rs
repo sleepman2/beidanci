@@ -1,4 +1,9 @@
-use std::{sync::LazyLock, time::Duration};
+use std::{
+    future::{poll_fn, Future},
+    sync::LazyLock,
+    task::Poll,
+    time::Duration,
+};
 
 use reqwest::{header, Client, RequestBuilder, Response, Url};
 use serde::{Deserialize, Serialize};
@@ -23,9 +28,31 @@ static CLIENT: LazyLock<Result<Client, reqwest::Error>> = LazyLock::new(|| {
         .connect_timeout(Duration::from_secs(4))
         .timeout(REQUEST_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
+        // 重试由学习页按当前请求和配置版本调度。
+        .retry(reqwest::retry::never())
         .no_proxy()
         .build()
 });
+
+/// 在分派锁内启动请求，后续轮询只等待已启动的传输。
+pub(super) async fn start_guarded<T, G>(
+    request: impl Future<Output = Result<T, String>>,
+    guard: impl FnOnce() -> Result<G, String>,
+) -> Result<T, String> {
+    let mut request = std::pin::pin!(request);
+    let mut guard = Some(guard);
+    poll_fn(|context| {
+        let Some(guard) = guard.take() else {
+            return request.as_mut().poll(context);
+        };
+        let _dispatch = match guard() {
+            Ok(guard) => guard,
+            Err(error) => return Poll::Ready(Err(error)),
+        };
+        request.as_mut().poll(context)
+    })
+    .await
+}
 
 /// Edge TTS 的 OpenAI 兼容合成请求体。
 #[derive(Serialize)]

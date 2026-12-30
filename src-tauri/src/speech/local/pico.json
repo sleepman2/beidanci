@@ -1,0 +1,48 @@
+{
+  "version": "pico-v1",
+  "files": {
+    "model.onnx": {
+      "bytes": 3969655,
+      "sha256": "9751511ba5d5311dd8557967af92bf437f57dfe490bf8a2c135d8f85359b4f58"
+    },
+    "style.bin": {
+      "bytes": 522240,
+      "sha256": "28259987c8655a501875c4c50b53eb68d1940b4bf51a302121c0009da0ffe78a"
+    },
+    "dictionary.json": {
+      "bytes": 3418388,
+      "sha256": "ae564e1a76df3501058a5ec99d135d016759c9475042fb6c3811374daee1ef04"
+    },
+    "vocab.json": {
+      "bytes": 1313,
+      "sha256": "f96ba7baac25095152c28d9d23bca33685cd7411aad802f9fb1c9a3d2b06d046"
+    }
+  },
+  "runtimes": {
+    "windows-x64": {
+      "name": "onnxruntime.dll",
+      "bytes": 12418080,
+      "sha256": "579b636403983254346a5c1d80bd28f1519cd1e284cd204f8d4ff41f8d711559"
+    },
+    "linux-x64": {
+      "name": "libonnxruntime.so",
+      "bytes": 21042416,
+      "sha256": "3da6146e14e7b8aaec625dde11d6114c7457c87a5f93d744897da8781e35c673"
+    },
+    "arm64-v8a": {
+      "name": "libonnxruntime.so",
+      "bytes": 18214224,
+      "sha256": "999ecfdb5b5a13e4097487773b6d71ce8a075408a237daab072e8f5e817bd78e"
+    },
+    "armeabi-v7a": {
+      "name": "libonnxruntime.so",
+      "bytes": 13242336,
+      "sha256": "2ca20b18eecc56d066018b4c741dbeaeb2627187e1277b63682377ade6608b39"
+    },
+    "x86_64": {
+      "name": "libonnxruntime.so",
+      "bytes": 21880016,
+      "sha256": "e3e67500ac56271802355bad3a46dcfcb90ce6392d9c4793b5a2c48da0d2a4e9"
+    }
+  }
+}

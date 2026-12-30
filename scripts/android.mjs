@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { delimiter, join, resolve } from 'node:path'
+import { prepareBundledSpeech } from './bundled-speech.mjs'
 
 /** 在子进程内设置 SDK 和工具链，桌面构建仍使用开发机原来的环境。 */
 const env = { ...process.env, BEIDANCI_EDITION: 'full', TAURI_ENV_PLATFORM: 'android' }
@@ -41,25 +42,44 @@ for (const target of targets) {
 /** 调试 APK 一并包含手机和模拟器的架构，安装后可离线打开词库。 */
 const action = process.argv[2]
 if (!['dev', 'build'].includes(action)) throw new Error('请选择 dev 或 build。')
+/** 使用 Tauri 发布版本定位默认 APK 输出目录。 */
+const { version } = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8'))
 /** 直接使用仓库锁定的 CLI，避免调用系统安装的其他 Tauri 版本。 */
 const args = ['node_modules/@tauri-apps/cli/tauri.js', 'android', action]
-if (action === 'build') args.push('--debug', '--apk', '--target', 'aarch64', 'armv7', 'x86_64')
-execFileSync(process.execPath, [...args, ...process.argv.slice(3)], { env, stdio: 'inherit' })
+/** 从 Gradle 的通用调试 APK 输出目录归档本次构建。 */
+const output = 'src-tauri/gen/android/app/build/outputs/apk/universal/debug'
+/** 标准构建随包携带离线语音，开发时按需准备。 */
+const bundledSpeech = action === 'build' || process.argv.includes('--speech')
+  ? prepareBundledSpeech('android')
+  : undefined
+try {
+  if (bundledSpeech) {
+    env.BEIDANCI_SPEECH_DIR = resolve(bundledSpeech.directory)
+  } else {
+    delete env.BEIDANCI_SPEECH_DIR
+  }
 
-if (action === 'build') {
-  /** Android 与 Windows 发布物按相同版本归档。 */
-  const { version } = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8'))
-  /** 仅选择 Gradle 本次通用调试构建记录的 APK。 */
-  const output = 'src-tauri/gen/android/app/build/outputs/apk/universal/debug'
-  const metadata = JSON.parse(readFileSync(join(output, 'output-metadata.json'), 'utf8'))
-  /** 完整构建必须包含全部离线词本。 */
-  const books = readdirSync('dist/books').filter(file => file.endsWith('.json'))
-  if (books.length !== 81 || metadata.elements.length !== 1) throw new Error('请检查完整版词库及 APK 产物。')
-  /** 调试包单独命名，避免与 Windows 的两个版本互相覆盖。 */
-  const destination = join('release', version)
-  mkdirSync(destination, { recursive: true })
-  /** 保持固定的产物路径，方便 adb 安装复测。 */
-  const apk = join(destination, 'beidanci-full-android-debug.apk')
-  copyFileSync(join(output, metadata.elements[0].outputFile), apk)
-  console.log('已生成', apk)
+  if (action === 'build') {
+    // 切换语音资源时，增量更新 ZIP 会留下数十 MiB 空洞。仅重建这一个生成的 APK。
+    rmSync(join(output, 'app-universal-debug.apk'), { force: true })
+    args.push('--debug', '--apk', '--target', 'aarch64', 'armv7', 'x86_64')
+  }
+  execFileSync(process.execPath, [...args, ...process.argv.slice(3).filter(arg => arg !== '--speech')], { env, stdio: 'inherit' })
+
+  if (action === 'build') {
+    /** 仅选择 Gradle 本次通用调试构建记录的 APK。 */
+    const metadata = JSON.parse(readFileSync(join(output, 'output-metadata.json'), 'utf8'))
+    /** 完整构建必须包含全部离线词本。 */
+    const books = readdirSync('dist/books').filter(file => file.endsWith('.json'))
+    if (books.length !== 81 || metadata.elements.length !== 1) throw new Error('请检查完整版词库及 APK 产物。')
+    /** 默认按版本归档，发布流程可指定独立的候选产物目录。 */
+    const destination = env.BEIDANCI_RELEASE_DIR || join('release', version)
+    mkdirSync(destination, { recursive: true })
+    /** 保持固定的产物名称，方便 adb 安装复测。 */
+    const apk = join(destination, 'beidanci-full-android-debug.apk')
+    copyFileSync(join(output, metadata.elements[0].outputFile), apk)
+    console.log('已生成', apk)
+  }
+} finally {
+  bundledSpeech?.cleanup()
 }
