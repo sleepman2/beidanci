@@ -3,6 +3,8 @@
   "windows": ["main"],
   "platforms": ["android"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "opener:allow-open-url",
+    "opener:allow-default-urls"
   ]
 }

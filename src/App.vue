@@ -14,6 +14,7 @@ import { useSync, type Trigger } from './sync'
 import { preload, setStudyVisible, stopSpeech } from './speech'
 import ThemeSettings from './themes/Settings.vue'
 import { cssVariables, useAppearance } from './themes'
+import { useUpdate } from './update'
 import { useLibrary } from './store'
 import { invoke } from '@tauri-apps/api/core'
 import { isAndroid, isMobile } from './platform'
@@ -54,6 +55,8 @@ watchEffect(() => {
 })
 /** 共享学习数据。 */
 const library = useLibrary()
+/** 启动时检查到的可用更新，只在顶部提示条展示。 */
+const update = useUpdate()
 /** 原生窗口事件同样需要尚未提交的拼写。 */
 const study = ref<InstanceType<typeof Study>>()
 /** 同步状态在首页和设置页之间共享。 */
@@ -195,6 +198,8 @@ onMounted(async () => {
   await appearance.init()
   await nextTick()
   if (!isMobile) await desktop.show()
+  // 窗口显示后再检查更新，网络慢或失败都不影响首帧和启动流程。
+  void update.check()
 })
 onUnmounted(() => {
   preload([])
@@ -306,6 +311,14 @@ async function confirmDelete() {
           </button>
         </div>
       </header>
+      <div v-if="update.visible && update.info" class="notice row update-notice" role="status">
+        <span class="update-text">发现新版本 {{ update.info.tag }}</span>
+        <span class="update-actions">
+          <a class="update-link" :href="update.info.url" target="_blank" rel="noopener">查看更新</a>
+          <button class="update-ignore" type="button" @click="update.ignore()">忽略此版本</button>
+          <button class="icon-btn" type="button" title="关闭提示" aria-label="关闭提示" @click="update.dismiss()"><X :size="16"/></button>
+        </span>
+      </div>
       <div v-if="library.error && !editor" class="notice row" role="alert">
         {{ library.error }}
         <button v-if="!ready" class="secondary" @click="load">重试</button>
@@ -392,6 +405,13 @@ async function confirmDelete() {
 .sync-dialog { width: min(400px, 90%); padding: 24px; }
 .sync-dialog p { margin: 16px 0; white-space: pre-line; overflow-wrap: anywhere; line-height: 1.7; }
 .sync-dialog button { width: 100%; margin-top: 8px; }
+.update-notice { flex-wrap: wrap; background: var(--soft); color: var(--ink); }
+.update-text { min-width: 0; }
+.update-actions { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.update-link { color: var(--accent); font-weight: 600; text-decoration: none; white-space: nowrap; }
+.update-link:hover { text-decoration: underline; }
+.update-ignore { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.update-ignore:hover { color: var(--accent); }
 @media (max-width: 570px) {
   .page-title small { display: none; }
 }

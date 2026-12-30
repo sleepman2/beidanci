@@ -32,6 +32,8 @@ tokio = { version = "1", features = ["sync", "macros", "rt", "time"] }
 libloading = "0.9"
 # 使用 ORT 1.22 ABI，随包动态加载 CPU 运行库，构建时不下载或链接推理库。
 ort-sys = { version = "=2.0.0-rc.10", features = ["disable-linking"] }
+tauri-plugin-opener = "2"
+semver = "1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
