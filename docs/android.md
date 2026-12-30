@@ -1,6 +1,19 @@
 # Android 开发与验证
 
-拾词的 Android 调试版与 Windows x64 共用学习数据模型、答题规则和同步格式。最低 Android API 24，当前目标 API 37。通用 APK 含 ARM64、ARMv7、x86_64 和 81 本离线词书。
+拾词的 Android 调试版与 Windows x64 共用学习数据模型、答题规则和同步格式。最低 Android API 24，当前目标 API 37。Android 完整版内置 81 本离线词书。
+
+## GitHub Release 发布规则
+
+后续每次发布只上传两个 Android APK。每个 APK 对应一种架构，用户按设备支持的 ABI 选择其一。
+
+| 架构 | Android ABI | 发布文件 |
+| --- | --- | --- |
+| ARM64 | `arm64-v8a` | `beidanci-full-android-arm64-v8a-debug.apk` |
+| ARMv7 | `armeabi-v7a` | `beidanci-full-android-armeabi-v7a-debug.apk` |
+
+两个包都内置完整词书和离线语音，并沿用应用 ID `app.beidanci.android` 和现有签名。可以用 `adb shell getprop ro.product.cpu.abilist` 查看设备支持的 ABI。列表包含 `arm64-v8a` 时选 ARM64 包，仅支持 32 位 ARM 时选 ARMv7 包。
+
+发版前分别检查两个 APK 的原生库目录，每个包只应包含表中对应 ABI 的应用库和 ONNX Runtime。验证该架构上的安装、覆盖升级和飞行模式试听，将两个文件的 SHA-256 写入发布校验清单。现有 `npm run android:build` 仍生成通用调试包，用于本地验证，包括 x86_64 模拟器。发版时需要另行构建并校验两个单架构包。
 
 ## 构建与安装
 
@@ -16,7 +29,7 @@ $adb = 'D:\Develop\tools\Android\Sdk\platform-tools\adb.exe'
 
 将 `<设备序列号>` 换成第一列的设备标识。安装后可断开 USB，从桌面打开拾词。`npm run android:dev` 用于连接开发服务器。调试包用本机调试证书签名，覆盖安装需要相同的签名。版本目录由 `src-tauri/tauri.conf.json` 的版本号决定。
 
-标准 APK 默认内置语音，应用 ID 沿用 `app.beidanci.android`。构建脚本将公共资源写入 `assets/speech/pico-v1/`，三个 ABI 的运行库放入各自的 `lib/<ABI>/`。通用 APK 压缩原生库，安装时由系统解压匹配设备的架构。运行时通过 Android 资源管理器读取模型。构建机首次准备资源需要联网，缓存齐备后可以设置 `BEIDANCI_SPEECH_OFFLINE=1` 禁止下载。开发时可运行 `npm run android:dev -- --speech` 启用相同资源。
+本地构建的通用 APK 含 ARM64、ARMv7 和 x86_64，默认内置语音。构建脚本将公共资源写入 `assets/speech/pico-v1/`，各 ABI 的运行库放入各自的 `lib/<ABI>/`。通用 APK 压缩原生库，安装时由系统解压匹配设备的架构。运行时通过 Android 资源管理器读取模型。构建机首次准备资源需要联网，缓存齐备后可以设置 `BEIDANCI_SPEECH_OFFLINE=1` 禁止下载。开发时可运行 `npm run android:dev -- --speech` 启用相同资源。
 
 全新安装后切到飞行模式，进入「发音设置」，确认本地语音可用并试听单词和例句。重启后验证点播、自动连播、切后台和恢复。用同一签名覆盖升级，并复测已保存的在线配置和发音模式。
 

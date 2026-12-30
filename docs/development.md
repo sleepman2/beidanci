@@ -228,7 +228,7 @@ python scripts/speech-pack.py android
 npm run android:build
 ~~~
 
-单独调用 `speech-pack.py` 用于维护旧版组件和复验历史候选，会替换该平台的组件目录。Windows 的第二条使用本机 NSIS 编译器绝对路径生成组件安装程序。Linux 主机用 `python3`。Android 标准 APK 由 [Android 发布入口](android.md#构建与安装)生成。
+单独调用 `speech-pack.py` 用于维护旧版组件和复验历史候选，会替换该平台的组件目录。Windows 的第二条使用本机 NSIS 编译器绝对路径生成组件安装程序。Linux 主机用 `python3`。`npm run android:build` 生成本地验证用的通用 APK。向 GitHub Release 上传时，按 [Android 发布规则](android.md#github-release-发布规则)提供 ARM64 和 ARMv7 两个独立 APK。
 
 桌面组件位于 `release/<版本号>/speech-windows` 或 `speech-linux`。将 ZIP 里的 `speech/pico-v1` 放到程序或应用本地数据目录下，便携目录优先。Windows 需 WebView2 与 x64 Visual C++ 运行库。安装程序支持安装、回退和停用。升级中断后，程序仅在活动目录缺失时读取暂存区的旧包，重新运行维护程序可完成恢复。Linux 的手动切换步骤见 ZIP 中的 `INSTALL.txt`。退出应用后操作组件。
 

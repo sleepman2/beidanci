@@ -4,7 +4,7 @@
 
 ## 下载
 
-在 [GitHub Releases](https://github.com/sleepman2/beidanci/releases/latest) 下载 Windows x64、Linux x64 或 Android 调试版。Android 文件名为 `beidanci-full-android-debug.apk`，安装方式见 [Android 开发与验证](docs/android.md#构建与安装)。
+在 [GitHub Releases](https://github.com/sleepman2/beidanci/releases/latest) 下载 Windows x64、Linux x64 或 Android 调试版。`v0.2.9` 的 Android 附件是 `beidanci-full-android-debug.apk`。后续版本按 ARM64 和 ARMv7 分别提供安装包，选择方法见 [Android 发布规则](docs/android.md#github-release-发布规则)。
 
 | 版本 | 安装版 | 独立运行版 |
 | --- | --- | --- |
