@@ -11,7 +11,7 @@ npm ci
 npm run android:build
 $adb = 'D:\Develop\tools\Android\Sdk\platform-tools\adb.exe'
 & $adb devices -l
-& $adb -s '<设备序列号>' install -r release/0.2.8/beidanci-full-android-debug.apk
+& $adb -s '<设备序列号>' install -r release/0.2.9/beidanci-full-android-debug.apk
 ```
 
 将 `<设备序列号>` 换成第一列的设备标识。安装后可断开 USB，从桌面打开拾词。`npm run android:dev` 用于连接开发服务器。调试包用本机调试证书签名，覆盖安装需要相同的签名。版本目录由 `src-tauri/tauri.conf.json` 的版本号决定。
