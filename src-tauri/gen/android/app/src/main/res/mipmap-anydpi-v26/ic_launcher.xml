@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-  <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+  <foreground>
+    <!-- 系统只显示前景中央区域，内缩后书本与 Windows 图标的留白比例一致。 -->
+    <inset android:drawable="@mipmap/ic_launcher_foreground" android:inset="15.3%"/>
+  </foreground>
   <background android:drawable="@color/ic_launcher_background"/>
 </adaptive-icon>
