@@ -31,7 +31,7 @@ $adb = 'D:\Develop\tools\Android\Sdk\platform-tools\adb.exe'
 
 本地构建的通用 APK 含 ARM64、ARMv7 和 x86_64，默认内置语音。构建脚本将公共资源写入 `assets/speech/pico-v1/`，各 ABI 的运行库放入各自的 `lib/<ABI>/`。通用 APK 压缩原生库，安装时由系统解压匹配设备的架构。运行时通过 Android 资源管理器读取模型。构建机首次准备资源需要联网，缓存齐备后可以设置 `BEIDANCI_SPEECH_OFFLINE=1` 禁止下载。开发时可运行 `npm run android:dev -- --speech` 启用相同资源。
 
-全新安装后切到飞行模式，进入「发音设置」，确认本地语音可用并试听单词和例句。重启后验证点播、自动连播、切后台和恢复。用同一签名覆盖升级，并复测已保存的在线配置和发音模式。
+全新安装后切到飞行模式，进入「我的设置 → 发音设置」，确认本地语音可用并试听单词和例句。重启后验证点播、自动连播、切后台和恢复。用同一签名覆盖升级，并复测已保存的在线配置和发音模式。
 
 默认 SDK 目录为 `D:\Develop\tools\Android\Sdk`。`scripts/android.mjs` 在子进程中选择以下工具，其他机器可以设置 `ANDROID_HOME`、`NDK_HOME`、`RUSTUP_HOME`、`GRADLE_USER_HOME` 和 `BEIDANCI_OPENSSL_ROOT`。
 

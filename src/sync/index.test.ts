@@ -14,6 +14,19 @@ const empty: Snapshot = { tasks: [], mastered: [], active: null }
 const ipc = vi.mocked(invoke)
 /** 启动和托盘事件共用同一份测试配置。 */
 const config = { startup: true, exit: true, hide: true, show: true }
+/** 旧目标及其独立的恢复点。 */
+const statusA = {
+  configured: true, hasSecret: true, pending: 1, lastSync: null,
+  config: { ...config, kind: 'webdav' as const, endpoint: 'https://a.example.test', username: 'account',
+    path: 'beidanci', branch: 'main', region: 'us-east-1', repo: '', bucket: '' },
+  history: [{ id: '12345678-old-target', at: 1 }],
+}
+/** 新目标不可复用旧目标的历史，即使恢复点 ID 前缀相同。 */
+const statusB = {
+  ...statusA,
+  config: { ...statusA.config, endpoint: 'https://b.example.test' },
+  history: [{ id: '12345678-new-target', at: 2 }],
+}
 /** 每次读取都分配不同的提交标识，便于发现过期重试。 */
 let request = 0
 
@@ -158,4 +171,135 @@ it('收起期间另一端标熟当前词，恢复时跳过并为下一道题生�
   expect(library.session?.queue[0].key).toBe('pear')
   expect(library.session?.options.sort()).toEqual(['apple', 'pear'])
   expect(library.session?.draft).toBe('')
+})
+
+
+it('保存新目标时提交新配置，并回读该目标的历史后同步', async () => {
+  const cloud = useSync(useLibrary(), () => undefined)
+  /** 只有保存命令成功后，状态查询才返回新目标。 */
+  let saved = false
+  ipc.mockImplementation(async (command, args) => {
+    if (command === 'sync_configure') saved = true
+    if (command === 'sync_status') return saved ? statusB : statusA
+    if (command === 'sync_prepare') expect(saved).toBe(true)
+    return respond(command)
+  })
+  await cloud.refresh()
+
+  expect(await cloud.configure(statusB.config, 'fixture-secret', true)).toBe(true)
+
+  expect(calls('sync_configure')).toEqual([['sync_configure', {
+    config: statusB.config, secret: 'fixture-secret', save: true,
+  }]])
+  expect(ipc.mock.calls.map(([name]) => name)).toEqual([
+    'sync_status', 'sync_configure', 'sync_status', 'sync_prepare', 'sync_finish', 'sync_status',
+  ])
+  expect(cloud.status.value).toMatchObject(statusB)
+})
+
+it('保存请求被拒绝时保留原目标和历史，不回读也不开始同步', async () => {
+  const cloud = useSync(useLibrary(), () => undefined)
+  ipc.mockImplementation(async command => {
+    if (command === 'sync_configure') throw '连接验证失败'
+    if (command === 'sync_status') return statusA
+    return respond(command)
+  })
+  await cloud.refresh()
+
+  expect(await cloud.configure(statusB.config, 'fixture-secret', true)).toBe(false)
+
+  expect(cloud.status.value).toMatchObject(statusA)
+  expect(cloud.configStale.value).toBe(false)
+  expect(cloud.message.value).toBe('连接验证失败')
+  expect(ipc.mock.calls.map(([name]) => name)).toEqual(['sync_status', 'sync_configure'])
+})
+
+it('新目标已保存但回读失败时暂停联网和恢复，重试只读取新目标及其历史', async () => {
+  const cloud = useSync(useLibrary(), () => undefined)
+  /** 已提交到后端的配置不会因状态查询失败而回滚。 */
+  let saved = false
+  /** 模拟回读失败，直到用户重试。 */
+  let recover = false
+  ipc.mockImplementation(async command => {
+    if (command === 'sync_configure') saved = true
+    if (command === 'sync_status') {
+      if (!saved) return statusA
+      if (!recover) throw '无法回读同步状态'
+      return statusB
+    }
+    return respond(command)
+  })
+  await cloud.refresh()
+  expect(await cloud.configure(statusB.config, 'fixture-secret', true)).toBe(false)
+
+  await cloud.sync(statusA.history[0].id)
+  expect(calls('sync_prepare')).toHaveLength(0)
+  await cloud.configure(statusA.config, 'fixture-secret', false)
+  await cloud.disconnect()
+  await cloud.trigger('show')
+  await cloud.trigger('hide')
+  await cloud.trigger('exit')
+  expect(calls('sync_prepare')).toHaveLength(0)
+  expect(calls('sync_configure')).toHaveLength(1)
+  expect(calls('sync_disconnect')).toHaveLength(0)
+  expect(calls('finish_exit')).toHaveLength(1)
+  expect(calls('sync_prepare')).toHaveLength(0)
+  expect(cloud.configStale.value).toBe(true)
+  expect(cloud.message.value).toBe('无法回读同步状态')
+
+  recover = true
+  await cloud.refresh()
+  expect(cloud.configStale.value).toBe(false)
+  expect(cloud.failed.value).toBe(false)
+  expect(cloud.message.value).toBe('')
+  expect(cloud.status.value).toMatchObject(statusB)
+  expect(calls('sync_prepare')).toHaveLength(0)
+
+  await cloud.sync(statusB.history[0].id)
+  expect(calls('sync_prepare')).toEqual([['sync_prepare', { restore: statusB.history[0].id }]])
+})
+
+it('断开成功但回读失败时禁用旧恢复点，重试回读到未配置状态', async () => {
+  const cloud = useSync(useLibrary(), () => undefined)
+  /** 断开后的状态读取暂时失败。 */
+  let disconnected = false
+  /** 断开后使用后端返回的默认表单和空历史。 */
+  const defaults = { ...statusA, configured: false, hasSecret: false, history: [], config: { ...statusA.config, endpoint: '' } }
+  ipc.mockImplementation(async command => {
+    if (command === 'sync_disconnect') disconnected = true
+    if (command === 'sync_status') {
+      if (disconnected) throw '无法回读断开后的状态'
+      return statusA
+    }
+    return respond(command)
+  })
+  await cloud.refresh()
+  expect(await cloud.disconnect()).toBe(false)
+
+  await cloud.sync(statusA.history[0].id)
+  expect(calls('sync_prepare')).toHaveLength(0)
+  expect(cloud.configStale.value).toBe(true)
+
+  ipc.mockResolvedValue(defaults)
+  await cloud.refresh()
+  expect(cloud.status.value).toMatchObject(defaults)
+  expect(cloud.configStale.value).toBe(false)
+  expect(calls('sync_disconnect')).toHaveLength(1)
+})
+
+it('旧目标的慢查询晚到时不会覆盖已回读的新目标及历史', async () => {
+  const cloud = useSync(useLibrary(), () => undefined)
+  /** 保留设置页普通查询的未完成响应，直到新目标已经回读。 */
+  let finishOldRead!: (state: typeof statusA) => void
+  const oldRead = new Promise<typeof statusA>(resolve => { finishOldRead = resolve })
+  ipc.mockResolvedValueOnce(statusA).mockReturnValueOnce(oldRead)
+  await cloud.refresh()
+  const refreshing = cloud.refresh()
+
+  ipc.mockImplementation(async command => command === 'sync_status' ? statusB : respond(command))
+  expect(await cloud.configure(statusB.config, 'fixture-secret', true)).toBe(true)
+  finishOldRead(statusA)
+  await refreshing
+
+  expect(cloud.status.value).toMatchObject(statusB)
 })

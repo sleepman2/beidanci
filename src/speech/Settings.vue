@@ -40,8 +40,8 @@ const form = ref<Form>({
   localPreload: true,
 })
 
-/** 用于恢复在线字段、限制联网和提交版本的已保存快照。 */
-const stored = ref<Preferences>()
+/** 与表单使用相同默认值的已保存快照，用于恢复在线字段、限制联网及提交版本。 */
+const stored = ref<Form>()
 
 /** 当前输入的新密钥，保存或离开页面时清空。 */
 const key = ref('')
@@ -81,6 +81,19 @@ const onlineProfileEdited = computed(() => Boolean(stored.value && (
   form.value.baseUrl !== stored.value.baseUrl || form.value.voice !== stored.value.voice || key.value || clearKey.value
 )))
 
+/** 对比可保存字段，试听、音色查询及旧版省略的默认值不会触发离页确认。 */
+const hasUnsavedChanges = computed(() => {
+  // 已提交的保存无法撤回。若保存失败，操作结束后会重新保护仍在表单中的草稿。
+  if (task.value === 'save') return false
+  const original = stored.value
+  const current = form.value
+  return Boolean(original && (onlineProfileEdited.value || current.engine !== original.engine ||
+    current.wordSpeed !== original.wordSpeed || current.sentenceSpeed !== original.sentenceSpeed ||
+    current.autoWord !== original.autoWord || current.autoSentence !== original.autoSentence ||
+    current.localVoice !== original.localVoice || current.localPreload !== original.localPreload))
+})
+defineExpose({ hasUnsavedChanges })
+
 /** 离线模式仅允许通过显式操作试用当前版本保留的在线配置。 */
 const canTrySavedOnline = computed(() => form.value.engine === 'online' && stored.value?.engine === 'local' &&
   stored.value.revision !== undefined && Boolean(stored.value.baseUrl) && !onlineProfileEdited.value)
@@ -111,11 +124,11 @@ const voiceOptions = computed(() => {
 
 /** 在 UI 中展开旧接口的默认行为，同时保留来源快照供还原。 */
 function apply(next: Preferences): void {
-  stored.value = next
-  form.value = {
+  stored.value = {
     ...next, engine: engineOf(next) ?? '', localVoice: next.localVoice ?? 'eleanor',
     localPreload: next.localPreload ?? true,
   }
+  form.value = { ...stored.value }
   key.value = ''
   clearKey.value = false
 }

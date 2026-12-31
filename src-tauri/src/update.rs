@@ -38,10 +38,10 @@ CREATE TABLE IF NOT EXISTS update_preferences (
     ignored_version TEXT NOT NULL
 );";
 
-/// 数据库不可用或读写失败时返回给前端的统一消息。
+/// 读写忽略记录失败时的消息，更新检查将失败映射成错误码。
 const DATABASE_ERROR: &str = "无法读写更新偏好数据库。";
 
-/// 传给前端的可用更新，只包含提示条需要展示的信息。
+/// 传给前端的新版信息，启动提示和关于页共用。
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
@@ -51,6 +51,22 @@ pub struct UpdateInfo {
     version: String,
     /// 由系统浏览器打开的 release 页面地址。
     url: String,
+    /// 用户是否已忽略此版本，仅影响启动提示。
+    ignored: bool,
+}
+
+/// 检查失败的错误码，供前端区分检查失败与已是最新版。
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateCheckError {
+    /// 连接、超时或读取响应失败。
+    Transport,
+    /// 发布服务返回非成功的 HTTP 状态。
+    Service,
+    /// 响应不能用来判断最新正式版。
+    InvalidRelease,
+    /// 无法读取本地忽略记录。
+    Database,
 }
 
 /// GitHub release 响应中参与判断的字段，其余字段一律忽略。
@@ -66,7 +82,7 @@ struct RemoteRelease {
 
 /// 读取远端响应并转成只含有效字段的 release；格式不符返回 None。
 fn parse_release(body: &Value) -> Option<RemoteRelease> {
-    // 草稿和预发布都不应提醒普通用户更新。
+    // 草稿、预发布或缺少发布状态时，无法确认最新正式版。
     if body.get("draft").and_then(Value::as_bool) != Some(false)
         || body.get("prerelease").and_then(Value::as_bool) != Some(false)
     {
@@ -118,54 +134,52 @@ fn normalize_ignored_version(version: &str) -> Option<String> {
     parse_tag(version).map(|parsed| parsed.to_string())
 }
 
-/// 远端版本高于当前版本且未被忽略时返回提示信息。
+/// 远端版本更高时返回新版信息，并标明是否被忽略。
 fn decide(remote: RemoteRelease, current: &Version, ignored: Option<&str>) -> Option<UpdateInfo> {
     // 语义化版本比较只看优先级，构建元数据不参与，避免同版本不同构建被当成更新。
     if remote.version.cmp_precedence(current) != Ordering::Greater {
         return None;
     }
     let normalized = remote.version.to_string();
-    if ignored == Some(normalized.as_str()) {
-        return None;
-    }
     Some(UpdateInfo {
+        ignored: ignored == Some(normalized.as_str()),
         tag: remote.tag,
         version: normalized,
         url: remote.url,
     })
 }
 
-/// 用给定的客户端请求最新 release，便于测试注入本地地址。
-///
-/// 网络错误、超时、非 2xx 和格式异常都返回 Ok(None)，检查失败不打扰用户。
-async fn fetch_latest(client: &Client, url: &str) -> Result<Option<RemoteRelease>, String> {
-    let response = match client
+/// 请求最新正式版。只有有效响应才交给版本比较。
+async fn fetch_latest(client: &Client, url: &str) -> Result<RemoteRelease, UpdateCheckError> {
+    let response = client
         .get(url)
-        .header(USER_AGENT, format!("beidanci/{}", env!("CARGO_PKG_VERSION")))
+        .header(
+            USER_AGENT,
+            format!("beidanci/{}", env!("CARGO_PKG_VERSION")),
+        )
         .header(ACCEPT, "application/vnd.github+json")
         .send()
         .await
-    {
-        Ok(response) => response,
-        Err(_) => return Ok(None),
-    };
+        .map_err(|_| UpdateCheckError::Transport)?;
     if !response.status().is_success() {
-        return Ok(None);
+        return Err(UpdateCheckError::Service);
     }
-    let body: Value = match response.json().await {
-        Ok(body) => body,
-        Err(_) => return Ok(None),
-    };
-    Ok(parse_release(&body))
+    // 正文读取与 JSON 解析分开，避免连接中断或正文超时被归成格式错误。
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|_| UpdateCheckError::Transport)?;
+    let body = serde_json::from_slice(&bytes).map_err(|_| UpdateCheckError::InvalidRelease)?;
+    parse_release(&body).ok_or(UpdateCheckError::InvalidRelease)
 }
 
-/// 用统一超时策略构建检查客户端；构建失败时静默放弃。
-fn build_client() -> Option<Client> {
+/// 用统一超时策略构建检查客户端。
+fn build_client() -> Result<Client, UpdateCheckError> {
     Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
         .build()
-        .ok()
+        .map_err(|_| UpdateCheckError::Transport)
 }
 
 /// 读取已忽略版本；表不存在时视为从未忽略。
@@ -194,14 +208,12 @@ fn write_ignored(conn: &rusqlite::Connection, version: &str) -> Result<(), Strin
     Ok(())
 }
 
-/// 在启动后检查一次 GitHub 最新 release。
-///
-/// 只在发现比当前版本更新的正式版且用户未忽略该版本时返回 Some。
+/// 检查 GitHub 最新正式版；确认远端版本相同或更旧时才返回空结果。
 #[tauri::command]
 pub async fn update_check(
     app: AppHandle,
     db: State<'_, Database>,
-) -> Result<Option<UpdateInfo>, String> {
+) -> Result<Option<UpdateInfo>, UpdateCheckError> {
     let current = app.package_info().version.clone();
     // 只在读取忽略记录期间持有数据库锁，网络请求开始前释放。
     let ignored = {
@@ -209,15 +221,11 @@ pub async fn update_check(
             .inner()
             .0
             .lock()
-            .map_err(|_| DATABASE_ERROR.to_owned())?;
-        read_ignored(&conn)?
+            .map_err(|_| UpdateCheckError::Database)?;
+        read_ignored(&conn).map_err(|_| UpdateCheckError::Database)?
     };
-    let Some(client) = build_client() else {
-        return Ok(None);
-    };
-    let Some(remote) = fetch_latest(&client, LATEST_RELEASE_URL).await? else {
-        return Ok(None);
-    };
+    let client = build_client()?;
+    let remote = fetch_latest(&client, LATEST_RELEASE_URL).await?;
     Ok(decide(remote, &current, ignored.as_deref()))
 }
 
@@ -273,23 +281,12 @@ mod tests {
     }
 
     #[test]
-    /// 相同、更旧、草稿、预发布和非法标签都不提示。
-    fn same_older_draft_prerelease_and_invalid_tags_are_ignored() {
+    /// 仅相同或更旧的有效版本可确认无更新。
+    fn same_or_older_releases_show_no_update() {
         let same = parse_release(&release_body("v0.2.7")).unwrap();
         assert!(decide(same, &current("0.2.7"), None).is_none());
         let older = parse_release(&release_body("v0.2.6")).unwrap();
         assert!(decide(older, &current("0.2.7"), None).is_none());
-        let ignored = parse_release(&release_body("v0.3.0")).unwrap();
-        assert!(decide(ignored, &current("0.2.7"), Some("0.3.0")).is_none());
-        for body in [
-            serde_json::json!({"tag_name": "v0.2.8", "draft": true, "prerelease": false}),
-            serde_json::json!({"tag_name": "v0.2.8", "draft": false, "prerelease": true}),
-            serde_json::json!({"tag_name": "not-a-version", "draft": false, "prerelease": false}),
-            serde_json::json!({"draft": false, "prerelease": false}),
-            serde_json::json!({"tag_name": 7, "draft": false, "prerelease": false}),
-        ] {
-            assert!(parse_release(&body).is_none());
-        }
     }
 
     #[test]
@@ -312,12 +309,16 @@ mod tests {
     }
 
     #[test]
-    /// 忽略某一版本只压住该版本，更新的版本仍会提示。
-    fn ignored_version_suppresses_only_that_version() {
+    /// 忽略记录只标记对应的新版，检查仍返回该版本的信息。
+    fn ignored_version_marks_only_that_version() {
         let remote = parse_release(&release_body("v0.2.8")).unwrap();
-        assert!(decide(remote, &current("0.2.7"), Some("0.2.8")).is_none());
+        let info = decide(remote, &current("0.2.7"), Some("0.2.8")).unwrap();
+        assert_eq!(info.version, "0.2.8");
+        assert!(info.ignored);
         let newer = parse_release(&release_body("v0.2.9")).unwrap();
-        assert_eq!(decide(newer, &current("0.2.7"), Some("0.2.8")).unwrap().version, "0.2.9");
+        let info = decide(newer, &current("0.2.7"), Some("0.2.8")).unwrap();
+        assert_eq!(info.version, "0.2.9");
+        assert!(!info.ignored);
     }
 
     #[test]
@@ -355,7 +356,7 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buffer = [0u8; 4096];
             let _ = stream.read(&mut buffer);
-            let reason = if status == 200 { "OK" } else { "Not Found" };
+            let reason = if status == 200 { "OK" } else { "Error" };
             let response = format!(
                 "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n\
                  Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -376,22 +377,73 @@ mod tests {
     /// 正常 200 响应应被解析成可比较的远端版本。
     async fn http_success_is_parsed() {
         let url = serve_once(200, &release_body("v0.2.8").to_string());
-        let remote = fetch_latest(&test_client(), &url).await.unwrap().unwrap();
+        let remote = fetch_latest(&test_client(), &url).await.unwrap();
         assert_eq!(remote.tag, "v0.2.8");
         assert_eq!(remote.version, current("0.2.8"));
     }
 
     #[tokio::test]
-    /// 非 2xx、非 JSON 和连接失败都静默返回无更新。
-    async fn http_failures_are_silent() {
-        // 用合法的新版正文配 403、404，确保“静默”来自状态码判断而不是正文缺少字段。
-        for status in [403, 404] {
+    /// 区分 HTTP 错误、无法比较的响应与传输错误。
+    async fn http_failures_are_reported() {
+        // 用合法的新版正文覆盖限流和服务错误，确保错误来自状态码判断。
+        for status in [403, 404, 429, 500, 503] {
             let url = serve_once(status, &release_body("v0.2.8").to_string());
-            assert!(fetch_latest(&test_client(), &url).await.unwrap().is_none());
+            assert_eq!(
+                fetch_latest(&test_client(), &url).await,
+                Err(UpdateCheckError::Service)
+            );
         }
-        let url = serve_once(200, "not json");
-        assert!(fetch_latest(&test_client(), &url).await.unwrap().is_none());
-        assert!(fetch_latest(&test_client(), "http://127.0.0.1:1/releases/latest").await.unwrap().is_none());
+        for body in [
+            "not json",
+            r#"{"tag_name":"v0.2.8","draft":true,"prerelease":false}"#,
+            r#"{"tag_name":"v0.2.8","draft":false,"prerelease":true}"#,
+            r#"{"tag_name":"invalid","draft":false,"prerelease":false}"#,
+            r#"{"tag_name":"v0.2.8","draft":false}"#,
+            r#"{"draft":false,"prerelease":false}"#,
+            r#"{"tag_name":7,"draft":false,"prerelease":false}"#,
+        ] {
+            let url = serve_once(200, body);
+            assert_eq!(
+                fetch_latest(&test_client(), &url).await,
+                Err(UpdateCheckError::InvalidRelease)
+            );
+        }
+        assert_eq!(
+            fetch_latest(&test_client(), "http://127.0.0.1:1/releases/latest").await,
+            Err(UpdateCheckError::Transport)
+        );
+    }
+
+    #[tokio::test]
+    /// 本地服务已发送响应头，但迟迟不给出完整正文时应归为传输错误。
+    async fn stalled_response_times_out_as_transport_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/releases/latest", listener.local_addr().unwrap());
+        let (release_server, keep_open) = std::sync::mpsc::channel::<()>();
+        let (headers_sent, headers_received) = std::sync::mpsc::channel();
+
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            assert!(stream.read(&mut request).unwrap() > 0);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 16\r\n\r\n{")
+                .unwrap();
+            headers_sent.send(()).unwrap();
+            // 直到客户端返回才关闭连接，避免把提前断开当成超时。
+            let _ = keep_open.recv();
+        });
+
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(250))
+            .build()
+            .unwrap();
+        let result = fetch_latest(&client, &url).await;
+        drop(release_server);
+
+        headers_received.try_recv().unwrap();
+        assert_eq!(result, Err(UpdateCheckError::Transport));
     }
 
     #[test]

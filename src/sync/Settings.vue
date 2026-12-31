@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { AlertCircle, Cloud, Database, GitBranch, History, Radio, RotateCcw, Save, Unlink } from 'lucide-vue-next'
-import type { Config, SettingsState } from './types'
+import type { Config } from './types'
+import type { Status } from './index'
 import { isAndroid, isLinux, isMobile } from '../platform'
 
 const props = defineProps<{
   /** 主线程提供的同步状态快照。 */
-  state: SettingsState
+  state: Omit<Status, 'history'>
   /** 主线程是否正在执行保存、测试、同步或恢复。 */
   busy: boolean
   /** 主线程返回的成功或错误反馈。 */
@@ -73,6 +74,11 @@ function projectConfig(config: Config): Config {
   return { ...config, kind: 'git', endpoint: `https://github.com/${config.repo}.git`, repo: '' }
 }
 
+/** 逐字段比较配置，避免把状态刷新产生的新对象误当成用户修改。 */
+function sameConfig(left: Config, right: Config) {
+  return (Object.keys(right) as (keyof Config)[]).every(key => left[key] === right[key])
+}
+
 /** 主线程已保存配置在设置页中的投影，旧 GitHub 连接显示为 Git 草稿。 */
 const savedConfig = computed(() => projectConfig(props.state.config))
 /** 编辑中的配置副本，保存或测试时提交给主线程。 */
@@ -95,8 +101,14 @@ function clearCredentials() {
   privateKey.value = ''
   fingerprint.value = ''
 }
-/** 保存后的配置回读与普通的同步状态刷新分开处理。 */
-let saving = false
+/** 提交保存期间允许离开，保存失败后仍留在表单的用户可以继续修改。 */
+const saving = ref(false)
+/** 配置或临时凭据仍有修改时提示，用户撤回输入后自动恢复为未修改。 */
+const hasUnsavedChanges = computed(() => !saving.value && (
+  !sameConfig(draft.value, savedConfig.value) ||
+  [secret.value, gitAccount.value, privateKey.value, fingerprint.value].some(Boolean)
+))
+defineExpose({ hasUnsavedChanges })
 /** 当前服务类型的入口文案和凭据提示。 */
 const provider = computed(() => providers.find(item => item.kind === draft.value.kind) ?? providers[0])
 /** 只有与已保存服务完全相同的目标才可沿用密钥。 */
@@ -123,15 +135,15 @@ watch(() => draft.value.kind, kind => {
 watch(() => draft.value.endpoint, () => {
   if (isAndroid && draft.value.kind === 'git') clearCredentials()
 })
-watch(() => props.state.config, config => {
-  if (saving || !props.state.configured) {
-    draft.value = projectConfig(config)
-    clearCredentials()
-    saving = false
-  }
+watch(() => props.state, (state, previous) => {
+  // 配置回读可能发生在页面重新挂载之后，普通状态更新则要保留草稿。
+  if (state.configRevision === previous.configRevision && state.configured === previous.configured &&
+    sameConfig(state.config, previous.config)) return
+  draft.value = projectConfig(state.config)
+  clearCredentials()
 })
 watch(() => props.busy, busy => {
-  if (!busy) saving = false
+  if (!busy) saving.value = false
 })
 
 onBeforeUnmount(() => {
@@ -164,7 +176,7 @@ function submittedConfig(): { config: Config, secret: string } {
 function save() {
   if (props.busy) return
   const payload = submittedConfig()
-  saving = true
+  saving.value = true
   emit('save', payload.config, payload.secret)
 }
 

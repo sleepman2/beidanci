@@ -2,14 +2,15 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch, watchEffect } from 'vue'
 import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window'
 import {
-  BookOpen, Check, Cloud, CloudAlert, CloudUpload, Expand, House, LibraryBig, LoaderCircle, Moon, Palette, PanelTopClose, Pencil, Pin, PinOff,
-  Plus, Search, Settings2, Star, Sun, Trash2, X,
+  ArrowLeft, AudioLines, BookOpen, Check, ChevronRight, Cloud, CloudAlert, CloudUpload, Expand, House, Info, LibraryBig,
+  LoaderCircle, Moon, Palette, PanelTopClose, Pencil, Pin, PinOff, Plus, Search, Settings2, Star, Sun, Trash2, X,
 } from 'lucide-vue-next'
 import Dashboard from './Dashboard.vue'
 import TaskEditor from './tasks/TaskEditor.vue'
 import Study from './study/Study.vue'
-import Settings from './speech/Settings.vue'
+import SpeechSettings from './speech/Settings.vue'
 import SyncSettings from './sync/Settings.vue'
+import About from './settings/About.vue'
 import { useSync, type Trigger } from './sync'
 import { preload, setStudyVisible, stopSpeech } from './speech'
 import ThemeSettings from './themes/Settings.vue'
@@ -22,17 +23,40 @@ import { listenMobileLifecycle } from './platform/lifecycle'
 import { installViewportAdaptation } from './platform/viewport'
 import type { Task, TaskForm, Word } from './model'
 
-/** 仅首页启动学习，进入题面时暂时隐藏其他导航。 */
+/** 三个平台共用主导航，页面标识独立于显示文案。 */
 const navigation = [
-  { name: '今日学习', icon: House },
-  { name: '学习任务', icon: LibraryBig },
-  { name: '熟词本', icon: Star },
-  { name: '数据同步', icon: Cloud },
-  { name: '发音设置', icon: Settings2 },
-  { name: '外观设置', icon: Palette },
+  { id: 'home', label: '今日学习', icon: House },
+  { id: 'tasks', label: '学习任务', icon: LibraryBig },
+  { id: 'known', label: '熟词本', icon: Star },
+  { id: 'settings', label: '我的设置', icon: Settings2 },
 ] as const
-/** 当前显示的主页面。 */
-const page = ref<typeof navigation[number]['name']>('今日学习')
+/** 设置列表、子页标题及主导航归属共用这组入口。 */
+const settingsEntries = [
+  { id: 'speech', label: '发音设置', icon: AudioLines },
+  { id: 'sync', label: '同步设置', icon: Cloud },
+  { id: 'appearance', label: '外观设置', icon: Palette },
+  { id: 'about', label: '关于', icon: Info },
+] as const
+/** 可导航的主页面和设置子页面。 */
+type Page = typeof navigation[number]['id'] | typeof settingsEntries[number]['id']
+/** 当前页面，切换时由内容区的键重置滚动位置。 */
+const page = ref<Page>('home')
+/** 子页面的入口数据也用于标题和返回按钮。 */
+const settingsEntry = computed(() => settingsEntries.find(entry => entry.id === page.value))
+/** 当前主导航项，打开子页时仍可点击「我的设置」回到列表。 */
+const activeMainPage = computed(() => settingsEntry.value ? 'settings' : page.value)
+/** 用于导航后将键盘和读屏焦点移到当前标题。 */
+const pageHeading = ref<HTMLHeadingElement>()
+watch(page, (current, previous) => {
+  if (current === 'settings' && settingsEntries.some(entry => entry.id === previous)) {
+    const row = document.getElementById(`settings-${previous}`)
+    if (row) {
+      row.focus({ preventScroll: true })
+      return
+    }
+  }
+  pageHeading.value?.focus({ preventScroll: true })
+}, { flush: 'post' })
 /** 两个模式共用相同的选择控件，窄窗口保留图标和可访问名称。 */
 const displayModes = [
   { label: '日间', icon: Sun, mode: 'light' },
@@ -61,6 +85,14 @@ const update = useUpdate()
 const study = ref<InstanceType<typeof Study>>()
 /** 同步状态在首页和设置页之间共享。 */
 const cloud = reactive(useSync(library, () => study.value?.currentDraft()))
+/** 发音和同步表单各自判断当前草稿与已保存值是否相同。 */
+const speechSettings = ref<InstanceType<typeof SpeechSettings>>()
+/** 同步表单只向导航暴露是否有未保存的内容。 */
+const syncSettings = ref<InstanceType<typeof SyncSettings>>()
+/** 继续编辑会清除这次导航意图，放弃后才真正切页。 */
+const pendingPage = ref<Page>()
+/** 主导航、返回键和顶部云入口共用一个原生确认框。 */
+const discardDialog = ref<HTMLDialogElement>()
 /** 原生对话框负责焦点、遮罩和 Escape。 */
 const syncDialog = ref<HTMLDialogElement>()
 watch(() => cloud.prompt, async question => {
@@ -68,12 +100,21 @@ watch(() => cloud.prompt, async question => {
   if (question) syncDialog.value?.showModal()
   else syncDialog.value?.close()
 })
-/** 学习结束或打开同步设置时刷新待同步数，避免逐题查询。 */
-watch(() => [library.overview, library.session, page.value], () => {
-  if (!library.session && cloud.status?.configured && !cloud.busy) void cloud.refresh().catch(cloud.report)
-})
 /** 初次读取结束前避免闪现空任务引导。 */
 const ready = ref(false)
+/** 启动、同步页进入和手动重试共用在途的状态读取。 */
+const syncStatusRequest = shallowRef<Promise<void>>()
+/** 在途回读期间的学习变更合并为下一次回读。 */
+let syncStatusFollowup = false
+watch([() => library.overview, () => Boolean(library.session), () => page.value === 'sync'],
+  ([overview, studying, inSync], [previousOverview, wasStudying, wasInSync]) => {
+    if (!ready.value || studying || cloud.busy || cloud.configStale) return
+    // 只在进入同步页、离开学习或本地概览变化时读取，普通切页不查询同步状态。
+    const learningChanged = Boolean(cloud.status?.configured && (wasStudying || overview !== previousOverview))
+    if ((inSync && !wasInSync) || learningChanged) {
+      void refreshSyncStatus(learningChanged).catch(cloud.report)
+    }
+  })
 /** 创建和编辑弹窗共用一个受控状态。 */
 const editor = shallowRef<{ task: Task | null, pickBook: boolean }>()
 /** 需要二次确认删除的目标，按任务主键区分同名词本。 */
@@ -127,6 +168,53 @@ function resumeMobile() {
   void cloud.trigger('show').catch(cloud.report)
 }
 
+/** 把离开有改动的设置页延迟到用户确认，未改动时直接切页。 */
+function navigate(target: Page) {
+  if (target === page.value || pendingPage.value) return
+  if (speechSettings.value?.hasUnsavedChanges || syncSettings.value?.hasUnsavedChanges) {
+    pendingPage.value = target
+    discardDialog.value?.showModal()
+  } else page.value = target
+}
+
+/** 取消时保留原页面和草稿，放弃时由原来的切页卸载表单。 */
+function closeDiscard(discard = false) {
+  const target = pendingPage.value
+  pendingPage.value = undefined
+  discardDialog.value?.close()
+  if (discard && target) page.value = target
+}
+
+/** 已配置时留在当前页立即同步，未配置时直达同步设置。 */
+function cloudShortcut() {
+  if (cloud.status?.configured && !cloud.configStale) void cloud.sync()
+  else navigate('sync')
+}
+
+/** 共用同步状态读取，只有新的学习变更需要在当前读取结束后补读。 */
+function refreshSyncStatus(learningChanged = false) {
+  if (syncStatusRequest.value) {
+    syncStatusFollowup ||= learningChanged
+    return syncStatusRequest.value
+  }
+  const missingStatus = !cloud.status
+  syncStatusRequest.value = cloud.refresh().then(() => {
+    // 首次读取失败也可从同步页恢复，读回状态后清除原来的读取错误。
+    if (missingStatus && cloud.status) {
+      cloud.failed = false
+      cloud.message = ''
+    }
+  }).finally(() => {
+    syncStatusRequest.value = undefined
+    if (!syncStatusFollowup) return
+    syncStatusFollowup = false
+    // 补读仍受学习和同步状态约束，配置过期时等待用户重试。
+    if (!ready.value || library.session || cloud.busy || cloud.configStale || !cloud.status?.configured) return
+    void refreshSyncStatus().catch(cloud.report)
+  })
+  return syncStatusRequest.value
+}
+
 /** Android 返回键优先交给最上层弹窗、学习页或子页面，首页保留系统退后台行为。 */
 function handleBack(event: Event) {
   const dialogs = document.querySelectorAll<HTMLDialogElement>('dialog[open]')
@@ -154,9 +242,9 @@ function handleBack(event: Event) {
     removing.value = undefined
     return
   }
-  if (page.value !== '今日学习') {
+  if (page.value !== 'home') {
     event.preventDefault()
-    page.value = '今日学习'
+    navigate(settingsEntry.value ? 'settings' : 'home')
   }
 }
 
@@ -180,7 +268,7 @@ async function load() {
   try {
     await Promise.all(lifecycleListeners)
     if (!isMobile) await invoke('exit_ready')
-    await cloud.refresh()
+    await refreshSyncStatus()
     await cloud.trigger('startup')
   } catch (reason) {
     cloud.report(reason)
@@ -202,6 +290,7 @@ onMounted(async () => {
   void update.check()
 })
 onUnmounted(() => {
+  syncStatusFollowup = false
   preload([])
   stopSpeech()
   cloud.dispose()
@@ -250,13 +339,13 @@ async function save(form: TaskForm, book: string, words: Word[]) {
   const id = editor.value?.task?.id
   if (await library.saveTask(id, form, book, words)) {
     editor.value = undefined
-    if (!id) page.value = '今日学习'
+    if (!id) navigate('home')
   }
 }
 
 /** 切换任务后显示其独立的学习和复习队列。 */
 async function selectTask(id: number) {
-  if (await library.select(id)) page.value = '今日学习'
+  if (await library.select(id)) navigate('home')
 }
 
 /** 只删除确认框里指定的任务及其关联记录。 */
@@ -270,9 +359,9 @@ async function confirmDelete() {
     <aside v-if="!library.session">
       <div class="brand"><span><BookOpen :size="24" /></span>拾词</div>
       <nav aria-label="主导航">
-        <button v-for="entry in navigation" :key="entry.name" :class="{ active: page === entry.name }"
-          :disabled="library.busy" @click="page = entry.name">
-          <component :is="entry.icon" :size="19" />{{ entry.name }}
+        <button v-for="entry in navigation" :key="entry.id" type="button" :class="{ active: activeMainPage === entry.id }"
+          :aria-current="activeMainPage === entry.id ? 'page' : undefined" :disabled="library.busy" @click="navigate(entry.id)">
+          <component :is="entry.icon" :size="19" aria-hidden="true" />{{ entry.label }}
         </button>
       </nav>
       <div class="shortcut" v-if="hotkey"><small>显示或隐藏窗口</small><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>B</kbd></div>
@@ -280,21 +369,23 @@ async function confirmDelete() {
     <main>
       <header class="page-head">
         <div v-if="!library.session" class="page-title">
-          <h1>{{ page }}</h1>
-          <small v-if="page === '今日学习'">{{ new Date(library.now).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }) }}</small>
+          <button v-if="settingsEntry" class="icon-btn" type="button" title="返回我的设置" aria-label="返回我的设置"
+            @click="navigate('settings')"><ArrowLeft :size="19" aria-hidden="true" /></button>
+          <h1 ref="pageHeading" tabindex="-1">{{ settingsEntry?.label ?? navigation.find(entry => entry.id === page)?.label }}</h1>
+          <small v-if="page === 'home'">{{ new Date(library.now).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }) }}</small>
         </div>
         <span v-else class="study-name">{{ library.data?.task.name }}</span>
         <div class="row">
-          <button v-if="page !== '数据同步' && (cloud.status?.configured || !library.session)"
+          <button v-if="page !== 'sync' && ((cloud.status?.configured && !cloud.configStale) || !library.session)"
             class="icon-btn" :class="{ 'sync-error': cloud.failed }" :disabled="cloud.busy || library.busy"
             :title="cloud.label" :aria-label="cloud.label"
-            @click="cloud.status?.configured ? cloud.sync() : page = '数据同步'">
+            @click="cloudShortcut">
             <LoaderCircle v-if="cloud.busy" class="sync-spinner" :size="17"/>
             <CloudAlert v-else-if="cloud.failed" :size="18"/>
             <CloudUpload v-else-if="cloud.status?.pending" :size="18"/>
             <Cloud v-else :size="18"/>
           </button>
-          <div v-if="page !== '外观设置'" class="mode-picker" role="group" aria-label="显示模式">
+          <div v-if="page !== 'appearance'" class="mode-picker" role="group" aria-label="显示模式">
             <button v-for="option in displayModes" :key="option.label" type="button"
               :title="option.label + '模式'" :aria-label="option.label + '模式'"
               :aria-pressed="appearance.prefs.mode === option.mode" :disabled="appearance.saving"
@@ -335,8 +426,8 @@ async function confirmDelete() {
         @exit="library.leave" @next="library.begin(library.session.mode)" />
       <div v-else-if="ready" :key="page" class="scroll">
         <div class="content">
-          <Dashboard v-if="page === '今日学习'" @create="edit(null, $event)"/>
-          <template v-else-if="page === '学习任务'">
+          <Dashboard v-if="page === 'home'" @create="edit(null, $event)"/>
+          <template v-else-if="page === 'tasks'">
             <div class="row section-head">
               <span>共 {{ library.overview.tasks.length }} 个任务</span>
               <button class="primary" :disabled="library.busy" @click="edit()"><Plus :size="17"/>创建任务</button>
@@ -356,7 +447,7 @@ async function confirmDelete() {
               </div>
             </article>
           </template>
-          <template v-else-if="page === '熟词本'">
+          <template v-else-if="page === 'known'">
             <div class="row section-head">
               <span>全局熟词 {{ library.mastered.size }}</span>
               <label class="search"><Search :size="16"/><input v-model="query" type="search" placeholder="搜索熟词" /></label>
@@ -369,23 +460,43 @@ async function confirmDelete() {
               </div>
             </section>
           </template>
-          <section v-else-if="page === '发音设置'" class="card preferences"><Settings/></section>
-          <template v-else-if="page === '数据同步'">
-            <SyncSettings v-if="cloud.status" :state="cloud.status" :busy="cloud.busy || library.busy"
+          <ul v-else-if="page === 'settings'" class="card preferences settings-list" aria-label="设置项目">
+            <li v-for="entry in settingsEntries" :key="entry.id">
+              <button :id="`settings-${entry.id}`" type="button" class="settings-entry" @click="navigate(entry.id)">
+                <component :is="entry.icon" :size="20" aria-hidden="true" />
+                <span>{{ entry.label }}</span>
+                <ChevronRight :size="18" aria-hidden="true" />
+              </button>
+            </li>
+          </ul>
+          <section v-else-if="page === 'speech'" class="card preferences"><SpeechSettings ref="speechSettings" /></section>
+          <template v-else-if="page === 'sync'">
+            <div v-if="cloud.configStale || (!cloud.status && cloud.failed)" class="notice row sync-status-error" role="alert">
+              {{ cloud.message || '无法读取同步设置。' }}
+              <button class="secondary" type="button" :disabled="cloud.busy || !!syncStatusRequest"
+                @click="refreshSyncStatus().catch(cloud.report)">重试</button>
+            </div>
+            <SyncSettings v-else-if="cloud.status" ref="syncSettings" :state="cloud.status"
+              :busy="cloud.busy || library.busy"
               :message="cloud.message" :failed="cloud.failed" :history="cloud.status.history"
               @save="(config, secret) => cloud.configure(config, secret, true)"
               @test="(config, secret) => cloud.configure(config, secret, false)"
-              @sync="cloud.sync()" @restore="cloud.sync" @disconnect="cloud.disconnect" />
-            <div v-else-if="cloud.failed" class="notice row">{{ cloud.message }}
-              <button class="secondary" @click="load">重试</button>
-            </div>
+              @sync="cloud.sync()" @restore="id => cloud.sync(id)" @disconnect="cloud.disconnect()" />
           </template>
-          <ThemeSettings v-else/>
+          <ThemeSettings v-else-if="page === 'appearance'" />
+          <About v-else-if="page === 'about'" />
         </div>
       </div>
     </main>
     <TaskEditor v-if="editor" :task="editor.task" :pick-book="editor.pickBook" :busy="library.busy" :error="library.error"
       @save="save" @close="editor = undefined; library.error = ''" />
+    <dialog ref="discardDialog" class="app-dialog sync-dialog" aria-labelledby="discard-settings-title"
+      @cancel.prevent="closeDiscard()">
+      <h2 id="discard-settings-title">放弃未保存的设置？</h2>
+      <p>离开后，本次修改将不会保存。</p>
+      <button class="primary" type="button" autofocus @click="closeDiscard()">继续编辑</button>
+      <button class="secondary" type="button" @click="closeDiscard(true)">放弃修改</button>
+    </dialog>
     <dialog ref="syncDialog" class="app-dialog sync-dialog" aria-labelledby="sync-title"
       @cancel.prevent="cloud.prompt?.answer('cancel')">
       <template v-if="cloud.prompt">
@@ -399,6 +510,14 @@ async function confirmDelete() {
 </template>
 
 <style scoped>
+.settings-list { list-style: none; margin: 0; padding: 4px 12px; }
+.settings-list li + li { border-top: 1px solid var(--line); }
+.settings-entry { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 50px; padding: 8px; border-radius: 8px; text-align: start; }
+.settings-entry:hover { background: var(--subtle); }
+.settings-entry span { flex: 1; }
+.settings-entry svg { color: var(--muted); }
+.settings-entry:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sync-status-error { margin-inline: 0; }
 .sync-error { color: var(--error); }
 .sync-spinner { animation: rotate 1s linear infinite; }
 @keyframes rotate { to { transform: rotate(360deg); } }

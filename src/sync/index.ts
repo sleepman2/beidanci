@@ -7,10 +7,12 @@ import { isMobile } from '../platform'
 
 /** 原生窗口事件与自动同步开关一一对应。 */
 export type Trigger = 'startup' | 'show' | 'hide' | 'exit'
-/** 恢复点按同步目录隔离。 */
-type Status = SettingsState & {
+/** 恢复点按同步目录隔离，表单在配置变更确认后重新回填。 */
+export type Status = SettingsState & {
   /** 本机保存的历史版本。 */
   history: { id: string, at: number }[]
+  /** 前端记录的配置写入版本，凭据更新也会产生新版本。 */
+  configRevision: number
 }
 /** 预览、合并和提交共用同一对版本。 */
 interface Comparison {
@@ -72,6 +74,10 @@ export async function choose(data: Comparison, ask: (prompt: Omit<Prompt,'answer
 export function useSync(library: ReturnType<typeof useLibrary>, draft: () => string | undefined) {
   /** 设置页和顶部状态按钮共用最后一次查询。 */
   const status = shallowRef<Status>()
+  /** 已确认写入新配置，但尚未成功回读对应的状态和历史。 */
+  const configStale = ref(false)
+  /** 写入成功后递增，用于识别跨配置变更的旧状态查询。 */
+  let configRevision = 0
   /** 最近一次连接、保存或同步的反馈。 */
   const message = ref('')
   /** 最近一次失败保留到下次重试，避免离线时阻断学习。 */
@@ -100,9 +106,32 @@ export function useSync(library: ReturnType<typeof useLibrary>, draft: () => str
     })
   }
 
-  /** 获取最新待同步数和恢复点，保留用户正在编辑的表单。 */
+  /** 获取待同步数和恢复点，忽略在配置变更前发出的查询。 */
   async function refresh() {
-    status.value = await invoke<Status>('sync_status')
+    const revision = configRevision
+    try {
+      const fresh = await invoke<Omit<Status, 'configRevision'>>('sync_status')
+      if (revision !== configRevision) return
+      status.value = { ...fresh, configRevision: revision }
+      if (configStale.value) {
+        configStale.value = false
+        failed.value = false
+        message.value = ''
+      }
+    } catch (error) {
+      if (revision === configRevision) throw error
+    }
+  }
+
+  /** 写入与回读是两步，回读失败后不能继续使用旧目标发起操作。 */
+  async function refreshAfterChange() {
+    configRevision++
+    try {
+      await refresh()
+    } catch (error) {
+      configStale.value = status.value?.configRevision !== configRevision
+      throw error
+    }
   }
 
   /** 配置和同步错误统一显示在状态按钮和设置页。 */
@@ -182,8 +211,11 @@ export function useSync(library: ReturnType<typeof useLibrary>, draft: () => str
   function run(operation: () => Promise<void>) {
     if (running) return running
     busy.value = true
-    failed.value = false
-    message.value = ''
+    // 配置过期时，后台或退出仍可保存本机进度，并保留回读错误。
+    if (!configStale.value) {
+      failed.value = false
+      message.value = ''
+    }
     running = operation().then(() => true).catch(error => {
       report(error)
       return false
@@ -197,6 +229,7 @@ export function useSync(library: ReturnType<typeof useLibrary>, draft: () => str
 
   /** 使用保存过的配置立即同步，恢复操作复用同一发布路径。 */
   function sync(restore?: string): Promise<boolean> {
+    if (configStale.value) return Promise.resolve(false)
     if (running && !exchanging) {
       return running.then(() => status.value?.configured ? sync(restore) : false)
     }
@@ -205,10 +238,11 @@ export function useSync(library: ReturnType<typeof useLibrary>, draft: () => str
 
   /** 测试不持久化，保存成功后立即比较双方数据。 */
   function configure(config: Config, secret: string, save: boolean) {
+    if (configStale.value) return Promise.resolve(false)
     return run(async () => {
       await invoke('sync_configure', { config, secret, save })
       if (save) {
-        await refresh()
+        await refreshAfterChange()
         await perform()
       } else message.value = '连接测试成功'
     })
@@ -216,9 +250,10 @@ export function useSync(library: ReturnType<typeof useLibrary>, draft: () => str
 
   /** 移除本机服务授权后，恢复未配置状态。 */
   function disconnect() {
+    if (configStale.value) return Promise.resolve(false)
     return run(async () => {
       await invoke('sync_disconnect')
-      await refresh()
+      await refreshAfterChange()
       message.value = '已断开同步服务'
     })
   }
@@ -227,7 +262,7 @@ export function useSync(library: ReturnType<typeof useLibrary>, draft: () => str
   async function saveBeforeExit() {
     if (running && !exchanging) await running
     if (!exiting) return false
-    return running ?? run(() => perform(undefined, !status.value?.configured || !status.value.config.exit))
+    return running ?? run(() => perform(undefined, configStale.value || !status.value?.configured || !status.value.config.exit))
   }
 
   /** 超时后仍允许继续等待，用户选择直接退出时已提交的进度可在下次同步。 */
@@ -269,7 +304,7 @@ export function useSync(library: ReturnType<typeof useLibrary>, draft: () => str
     if (isMobile && event === 'exit') return
     if (event === 'exit') return quit()
     if (exiting) return
-    if (status.value?.configured && status.value.config[event]) await sync()
+    if (!configStale.value && status.value?.configured && status.value.config[event]) await sync()
     else if (event === 'hide') {
       if (running && !exchanging) await running
       if (!exiting) await run(() => perform(undefined, true))
@@ -290,5 +325,5 @@ export function useSync(library: ReturnType<typeof useLibrary>, draft: () => str
     clearTimeout(deadline)
     prompt.value?.answer('cancel')
   }
-  return { status, message, failed, prompt, busy, label, refresh, report, sync, configure, disconnect, trigger, dispose }
+  return { status, configStale, message, failed, prompt, busy, label, refresh, report, sync, configure, disconnect, trigger, dispose }
 }
