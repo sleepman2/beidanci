@@ -15,6 +15,8 @@ export interface Config {
   region: string
   /** S3 存储桶名称。 */
   bucket: string
+  /** S3 客户端标识；默认 rclone/v1.6，部分服务按创建密钥时绑定的客户端检查此请求头，清空则不主动发送。 */
+  userAgent: string
   /** 旧版 GitHub API 同步的仓库，格式为 owner/repo。 */
   repo: string
   /** Git 同步分支。 */

@@ -533,6 +533,9 @@ impl Remote {
         if let Some(value) = if_none_match {
             canonical_headers.push(("if-none-match", value.to_owned()));
         }
+        if !self.config.user_agent.is_empty() {
+            canonical_headers.push(("user-agent", self.config.user_agent.clone()));
+        }
         canonical_headers.sort_by(|left, right| left.0.cmp(right.0));
         let mut canonical_headers_text = String::new();
         for (name, value) in &canonical_headers {
@@ -581,7 +584,14 @@ impl Remote {
                 .map_err(|_| "无法生成对象存储请求头。".to_owned())?;
             let header_value =
                 HeaderValue::from_str(value).map_err(|_| "对象存储条件写令牌无效。".to_owned())?;
-            request = request.header(header_name, header_value);
+            if header_name == USER_AGENT {
+                // 替换而非追加，避免默认客户端标识同时发送，导致服务端不认可绑定的客户端。
+                let mut headers = reqwest::header::HeaderMap::new();
+                headers.insert(header_name, header_value);
+                request = request.headers(headers);
+            } else {
+                request = request.header(header_name, header_value);
+            }
         }
         if send_body {
             request = request

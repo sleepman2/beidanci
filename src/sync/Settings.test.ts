@@ -3,6 +3,7 @@ import * as Vue from 'vue'
 import { compileScript, compileTemplate, parse } from 'vue/compiler-sfc'
 import { it, expect, vi } from 'vitest'
 import Settings from './Settings.vue'
+import type { Config } from './types'
 
 /** 默认测试环境编译的是服务端模板，另外编译客户端模板来驱动真实表单。 */
 const filename = 'Settings.vue'
@@ -22,7 +23,7 @@ const { createRenderer, h, nextTick, ref, ssrContextKey } = Vue
 const targetA = {
   config: {
     kind: 'webdav' as const, endpoint: 'https://a.example.test', username: 'account',
-    region: 'us-east-1', bucket: '', repo: '', branch: 'main', path: 'beidanci',
+    region: 'us-east-1', bucket: '', userAgent: '', repo: '', branch: 'main', path: 'beidanci',
     startup: true, exit: true, hide: true, show: true,
   },
   configured: true, hasSecret: true, pending: 0, lastSync: null,
@@ -42,6 +43,8 @@ class Element {
   listeners: Record<string, (event: { target: Element }) => void> = {}
   /** 由 Vue 表单指令读写的输入值。 */
   value = ''
+  /** 单选按钮的勾选状态。 */
+  checked = false
   /** 为渲染器提供节点所属的父元素。 */
   parentNode: Element | null = null
   /** 标记渲染标签，供测试定位输入和表单。 */
@@ -68,6 +71,12 @@ class Element {
     this.listeners.input({ target: this })
     await nextTick()
   }
+  /** 模拟单选按钮或复选框切换。 */
+  async change(checked: boolean) {
+    this.checked = checked
+    this.listeners.change({ target: this })
+    await nextTick()
+  }
 }
 
 /** 用内存节点承接真实 Settings.vue 的挂载、更新和卸载。 */
@@ -79,7 +88,12 @@ const renderer = createRenderer<Element, Element>({
   setElementText: node => { node.children = [] },
   parentNode: node => node.parentNode,
   nextSibling: node => node.parentNode?.children[node.parentNode.children.indexOf(node) + 1] ?? null,
-  patchProp: (node, key, _old, value) => { node.props[key] = value },
+  patchProp: (node, key, _old, value) => {
+    node.props[key] = value
+    // Vue 的 v-model 从元素实例读取值与勾选状态，测试节点需同步到自身。
+    if (key === 'value') (node as unknown as { _value?: unknown })._value = value
+    if (key === 'checked') node.checked = value
+  },
   /** 保持 Vue 插入和移动表单节点时的顺序。 */
   insert(node, parent, anchor) {
     if (node.parentNode) node.parentNode.children.splice(node.parentNode.children.indexOf(node), 1)
@@ -164,6 +178,52 @@ it('等值刷新和保存失败保留表单，重新进入后回填真实保存�
     await nextTick()
     expect(secret().value).toBe('')
     expect(settings.value?.hasUnsavedChanges).toBe(false)
+  } finally {
+    app.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('新 S3 配置预填默认客户端标识，清空和修改都按输入提交', async () => {
+  vi.stubGlobal('Document', class {})
+  vi.stubGlobal('ShadowRoot', class {})
+  const state = ref<Omit<typeof targetA, 'config'> & { config: Config }>(targetA)
+  const busy = ref(false)
+  const failed = ref(false)
+  const saved = vi.fn(() => { busy.value = true })
+  const root = new Element('root')
+  const app = renderer.createApp({
+    render: () => h(component, {
+      state: state.value, busy: busy.value, failed: failed.value, message: '', history: state.value.history, onSave: saved,
+    }),
+  })
+  app.provide(ssrContextKey, {})
+  app.mount(root)
+  /** 服务类型单选按钮按 value 定位。 */
+  const provider = (kind: string) => root.find(node => node.tag === 'input' && node.props.value === kind)!
+  /** 客户端标识输入框由静态最大长度属性定位。 */
+  const field = () => root.find(node => node.tag === 'input' && node.props.maxlength === '512')!
+  /** 模拟表单提交并保留阻止默认行为指令。 */
+  const submit = () => (root.find(node => node.tag === 'form')!.props.onSubmit as (event: object) => void)({ preventDefault() {} })
+  try {
+    await nextTick()
+    await provider('s3').change(true)
+    expect(field().value).toBe('rclone/v1.6')
+    submit()
+    expect(saved).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 's3', userAgent: 'rclone/v1.6' }), '')
+    busy.value = false
+    await field().input('  rclone/v1.68.0  ')
+    submit()
+    expect(saved).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 's3', userAgent: 'rclone/v1.68.0' }), '')
+    busy.value = false
+    await field().input('')
+    submit()
+    expect(saved).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 's3', userAgent: '' }), '')
+    // 已保存的空值回显为空，不被前端默认值覆盖。
+    state.value = { ...state.value, config: { ...state.value.config, kind: 's3' as const, userAgent: '' }, configRevision: 1 }
+    busy.value = false
+    await nextTick()
+    expect(field().value).toBe('')
   } finally {
     app.unmount()
     vi.unstubAllGlobals()

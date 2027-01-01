@@ -11,6 +11,14 @@ const DEFAULT_PATH: &str = "beidanci";
 /// SQLite 故障统一返回中文摘要，避免暴露底层细节。
 const DATABASE_ERROR: &str = "无法读写同步设置数据库。";
 
+/// S3 默认客户端标识；部分服务按创建密钥时选择的客户端校验请求头，用户可在设置中修改。
+const DEFAULT_S3_USER_AGENT: &str = "rclone/v1.6";
+
+/// 缺少客户端标识字段时回退到默认值；显式保存的空字符串仍表示不主动发送。
+fn default_s3_user_agent() -> String {
+    DEFAULT_S3_USER_AGENT.to_owned()
+}
+
 /// 单个同步目标的配置，密钥不包含在此结构中。
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -24,6 +32,10 @@ pub struct Config {
     pub region: String,
     /// S3 存储桶名称。
     pub bucket: String,
+    /// S3 客户端标识；部分服务按创建密钥时绑定的客户端检查此请求头，留空不主动发送。
+    /// 前端使用 camelCase，需显式重命名，否则输入值会在反序列化时静默丢失。
+    #[serde(default = "default_s3_user_agent", rename = "userAgent")]
+    pub user_agent: String,
     /// GitHub 仓库，格式为 owner/repo。
     pub repo: String,
     /// Git 同步分支。
@@ -49,6 +61,7 @@ impl Default for Config {
             username: String::new(),
             region: "us-east-1".into(),
             bucket: String::new(),
+            user_agent: DEFAULT_S3_USER_AGENT.into(),
             repo: String::new(),
             branch: "main".into(),
             path: DEFAULT_PATH.into(),
@@ -134,6 +147,7 @@ pub fn validate(config: &Config) -> Result<Config, String> {
         username: String::new(),
         region: String::new(),
         bucket: String::new(),
+        user_agent: String::new(),
         repo: String::new(),
         branch: String::new(),
         path: validate_path(config.path.trim().trim_matches('/'))?,
@@ -153,6 +167,7 @@ pub fn validate(config: &Config) -> Result<Config, String> {
             result.username = required(&config.username, "请填写 S3 Access Key ID。")?;
             result.region = required(&config.region, "请填写 S3 区域。")?;
             result.bucket = validate_bucket(&config.bucket)?;
+            result.user_agent = validate_user_agent(&config.user_agent)?;
         }
         "git" => {
             result.endpoint = git_endpoint(&config.endpoint)?;
@@ -306,6 +321,19 @@ fn validate_bucket(value: &str) -> Result<String, String> {
         && !value.contains("-.");
     if !valid {
         return Err("S3 存储桶名称格式不正确。".into());
+    }
+    Ok(value.to_owned())
+}
+
+/// 客户端标识可留空；填写时只允许可见 ASCII 和空格，避免请求头注入及签名换行歧义。
+fn validate_user_agent(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.len() > 512
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+    {
+        return Err("S3 User-Agent 格式无效。".into());
     }
     Ok(value.to_owned())
 }
@@ -633,6 +661,45 @@ mod tests {
         assert_eq!(resolve(&conn, &original, "测 试").unwrap(), "测 试");
         config.endpoint = "https://user@example.com/dav".into();
         assert!(validate(&config).is_err());
+    }
+
+    /// 请求头调整不更换同步目标；旧配置缺字段取默认值，显式空值和自定义值原样保留。
+    #[test]
+    fn s3_user_agent_defaults_and_is_not_part_of_target() {
+        let mut config = Config {
+            kind: "s3".into(),
+            endpoint: "https://s3.example.com".into(),
+            username: "access".into(),
+            region: "us-east-1".into(),
+            bucket: "bucket".into(),
+            ..Default::default()
+        };
+        let original = validate(&config).unwrap();
+        let legacy: Config =
+            serde_json::from_str(r#"{"kind":"s3","endpoint":"https://s3.example.com","username":"access","region":"us-east-1","bucket":"bucket","repo":"","branch":"main","path":"beidanci","startup":true,"exit":true,"hide":true,"show":true}"#)
+                .unwrap();
+        assert_eq!(legacy.user_agent, "rclone/v1.6");
+        assert_eq!(validate(&legacy).unwrap().target(), original.target());
+        // 已显式保存的空值代表不主动发送，不能被默认值覆盖。
+        let empty: Config = serde_json::from_str(&serde_json::to_string(&Config {
+            user_agent: String::new(),
+            ..config.clone()
+        }).unwrap()).unwrap();
+        assert_eq!(empty.user_agent, "");
+        config.user_agent = "  rclone/v1.68.0  ".into();
+        let selected = validate(&config).unwrap();
+        assert_eq!(selected.user_agent, "rclone/v1.68.0");
+        assert_eq!(selected.target(), original.target());
+        // 保存到数据库和回传前端都使用 userAgent，两端字段名必须一致。
+        let json = serde_json::to_string(&selected).unwrap();
+        assert!(json.contains("\"userAgent\":\"rclone/v1.68.0\""), "{json}");
+        assert!(!json.contains("user_agent"));
+        let restored: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.user_agent, "rclone/v1.68.0");
+        for invalid in ["bad\r\nheader", "客户端", "a\tb", &"x".repeat(513)] {
+            config.user_agent = invalid.into();
+            assert!(validate(&config).is_err(), "{invalid:?}");
+        }
     }
 
     /// GitHub 使用令牌和仓库定位，不要求额外的账号字段。

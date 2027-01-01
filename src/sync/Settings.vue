@@ -53,8 +53,8 @@ const providers = [
   },
 ] as const
 
-/** 首次使用的分支和远端目录。 */
-const defaults = { branch: 'main', path: 'beidanci' }
+/** 首次使用的分支、远端目录和 S3 客户端标识；服务端对旧配置缺字段使用同一默认值。 */
+const defaults = { branch: 'main', path: 'beidanci', userAgent: 'rclone/v1.6' }
 
 /** 移动端进程可能被系统直接回收，恢复前台时再补传未完成的同步。 */
 const switches = isMobile ? [
@@ -159,6 +159,7 @@ function submittedConfig(): { config: Config, secret: string } {
     username: draft.value.username.trim(),
     region: draft.value.region.trim(),
     bucket: draft.value.bucket.trim(),
+    userAgent: draft.value.userAgent.trim(),
     repo: draft.value.repo.trim(),
     branch: draft.value.branch.trim() || defaults.branch,
     path: draft.value.path.trim() || defaults.path,
@@ -332,6 +333,11 @@ const lastSyncText = computed(() => props.state.lastSync === null ? '尚未同�
         <label v-if="draft.kind === 's3'" class="field">
           <span>存储桶（Bucket）</span>
           <input v-model="draft.bucket" type="text" spellcheck="false" autocomplete="off" placeholder="存储桶名称" />
+        </label>
+        <label v-if="draft.kind === 's3'" class="field">
+          <span>User-Agent</span>
+          <input v-model="draft.userAgent" type="text" spellcheck="false" autocomplete="off" maxlength="512" placeholder="例如 rclone/v1.6 或 S3Drive" />
+          <small class="field-hint">默认 rclone/v1.6，可按服务要求修改；清空后不主动发送。部分服务按创建密钥时选择的客户端校验此值。</small>
         </label>
         <label v-if="draft.kind === 'git'" class="field">
           <span>分支</span>

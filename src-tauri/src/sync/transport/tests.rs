@@ -240,6 +240,7 @@ fn base_config(kind: &str, endpoint: &str) -> Config {
         username: String::new(),
         region: String::new(),
         bucket: String::new(),
+        user_agent: String::new(),
         repo: String::new(),
         branch: String::new(),
         path: String::new(),
@@ -263,6 +264,7 @@ fn s3_config(endpoint: &str) -> Config {
     config.username = "access".into();
     config.region = "us-east-1".into();
     config.bucket = "bucket".into();
+    config.user_agent = "rclone/v1.6".into();
     config
 }
 
@@ -455,6 +457,8 @@ struct S3State {
     redirected: AtomicBool,
     /// 收到请求时用于确认重新签名的区域。
     signed_regions: Mutex<Vec<String>>,
+    /// 收到请求时记录原始客户端标识，供检查覆盖与重签名行为。
+    user_agents: Mutex<Vec<String>>,
 }
 
 /// 独立验算测试服务收到的 SigV4 授权头。
@@ -507,6 +511,10 @@ fn verify_s3_signature(request: &MockRequest, secret: &str, region: &str) -> boo
     if names != sorted {
         return false;
     }
+    // 客户端标识一旦发送就必须参与签名，避免服务端按实际请求头校验时签名不一致。
+    if request.headers.contains_key("user-agent") && !names.contains(&"user-agent") {
+        return false;
+    }
     for name in names {
         let Some(value) = request.headers.get(name) else {
             return false;
@@ -536,6 +544,13 @@ fn start_s3() -> (MockServer, Arc<S3State>) {
     let state = Arc::new(S3State::default());
     let shared = Arc::clone(&state);
     let server = MockServer::start(Arc::new(move |request| {
+        shared.user_agents.lock().unwrap().push(
+            request
+                .headers
+                .get("user-agent")
+                .cloned()
+                .unwrap_or_default(),
+        );
         let target = request.target.split('?').next().unwrap_or(&request.target);
         let in_redirected_path = target.starts_with("/regional/");
         let region = if in_redirected_path {
@@ -602,7 +617,9 @@ fn start_s3() -> (MockServer, Arc<S3State>) {
 #[tokio::test]
 async fn s3_round_trip_signature_and_conditional_probe() {
     let (server, state) = start_s3();
-    let remote = Remote::new(s3_config(&server.origin()), "s3_secret".into()).unwrap();
+    let mut config = s3_config(&server.origin());
+    config.user_agent = "rclone/v1.68.0".into();
+    let remote = Remote::new(config, "s3_secret".into()).unwrap();
     remote
         .put("one.json", b"first".to_vec(), None)
         .await
@@ -634,9 +651,36 @@ async fn s3_round_trip_signature_and_conditional_probe() {
         .unwrap()
         .iter()
         .any(|region| region == "us-west-2"));
+    let agents = state.user_agents.lock().unwrap();
+    assert!(agents.len() > 1);
+    assert!(agents.iter().all(|agent| agent == "rclone/v1.68.0"));
     let files = state.files.lock().unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files.get("beidanci/one.json").unwrap().0, b"second");
+}
+
+/// 默认客户端标识随请求发送，所有请求（含重签名）保持一致且纳入签名。
+#[tokio::test]
+async fn s3_default_user_agent_is_sent_and_signed() {
+    let (server, state) = start_s3();
+    let remote = Remote::new(s3_config(&server.origin()), "s3_secret".into()).unwrap();
+    remote.test().await.unwrap();
+    let agents = state.user_agents.lock().unwrap();
+    assert!(agents.len() > 1);
+    assert!(agents.iter().all(|agent| agent == "rclone/v1.6"));
+}
+
+/// 显式清空客户端标识时不主动发送，保持原有请求行为。
+#[tokio::test]
+async fn s3_without_user_agent_keeps_existing_headers() {
+    let (server, state) = start_s3();
+    let mut config = s3_config(&server.origin());
+    config.user_agent.clear();
+    let remote = Remote::new(config, "s3_secret".into()).unwrap();
+    remote.test().await.unwrap();
+    let agents = state.user_agents.lock().unwrap();
+    assert!(!agents.is_empty());
+    assert!(agents.iter().all(String::is_empty));
 }
 
 /// GitHub 测试服务的内存状态。

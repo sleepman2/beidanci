@@ -18,7 +18,7 @@ const config = { startup: true, exit: true, hide: true, show: true }
 const statusA = {
   configured: true, hasSecret: true, pending: 1, lastSync: null,
   config: { ...config, kind: 'webdav' as const, endpoint: 'https://a.example.test', username: 'account',
-    path: 'beidanci', branch: 'main', region: 'us-east-1', repo: '', bucket: '' },
+    path: 'beidanci', branch: 'main', region: 'us-east-1', repo: '', bucket: '', userAgent: '' },
   history: [{ id: '12345678-old-target', at: 1 }],
 }
 /** 新目标不可复用旧目标的历史，即使恢复点 ID 前缀相同。 */
